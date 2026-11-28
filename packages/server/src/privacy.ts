@@ -5,6 +5,7 @@ import type pg from "pg";
 import { onInvalidateSummaries } from "./response-cache.js";
 import { deleteProjectFrames } from "./frames.js";
 import { deleteProjectReplay } from "./replay.js";
+import { deleteProjectBodies, TranscriptStoreError } from "./transcript-store.js";
 import { clearDatasetContent } from "./datasets.js";
 import { requireAuth } from "./auth.js";
 import {
@@ -508,16 +509,33 @@ export function createPrivacyRouter(pool: pg.Pool): Router {
       if (req.body?.confirmProjectId !== projectId) {
         res.status(400).json({ error: "confirmProjectId must match the project" }); return;
       }
+      // Bodies in TranscriptDB go first, so a failure leaves the rows still
+      // pointing at them and the request can be repeated.
+      try {
+        await deleteProjectBodies(pool, projectId);
+      } catch (error) {
+        console.error("[costkey] Captured content deletion: TranscriptDB delete failed:", error);
+        res.status(error instanceof TranscriptStoreError && error.status === 503 ? 503 : 502).json({ error: "Captured bodies could not be deleted from TranscriptDB; nothing was deleted" });
+        return;
+      }
       const statusColumn = await pool.query(
         `SELECT EXISTS (
            SELECT 1 FROM information_schema.columns
            WHERE table_schema = current_schema() AND table_name = 'events' AND column_name = 'content_status'
          ) AS available`,
       );
+      // The TranscriptDB mark (transcript-store.ts) exists from its schema on.
+      const bodyStoreColumn = await pool.query(
+        `SELECT EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = current_schema() AND table_name = 'events' AND column_name = 'body_store'
+         ) AS available`,
+      );
+      const bodyStoreAvailable = Boolean(bodyStoreColumn.rows[0]?.available);
       const statusSet = statusColumn.rows[0]?.available
         ? `, content_status = CASE
              WHEN request_body IS NOT NULL OR response_body IS NOT NULL OR system_prompt IS NOT NULL
-               OR configuration IS NOT NULL
+               ${bodyStoreAvailable ? "OR body_store IS NOT NULL " : ""}OR configuration IS NOT NULL
                OR metadata IS DISTINCT FROM ${scrubAccountingMetadata("metadata")}
                OR usage_event IS DISTINCT FROM ${scrubUsageMetadata("usage_event")} THEN 'redacted' ELSE content_status END`
         : "";
@@ -531,13 +549,13 @@ export function createPrivacyRouter(pool: pg.Pool): Router {
       const rawTelemetryAvailable = Boolean(rawTelemetryColumn.rows[0]?.available);
       const result = await pool.query(
         `UPDATE events
-         SET request_body = NULL, response_body = NULL, system_prompt = NULL,${rawTelemetryAvailable ? "\n             raw_telemetry = NULL," : ""}
+         SET request_body = NULL, response_body = NULL,${bodyStoreAvailable ? " body_store = NULL," : ""} system_prompt = NULL,${rawTelemetryAvailable ? "\n             raw_telemetry = NULL," : ""}
              metadata = ${scrubAccountingMetadata("metadata")},
              usage_event = ${scrubUsageMetadata("usage_event")},
              configuration = NULL,
              context = ${scrubAccountingContext("context")}${statusSet}
          WHERE project_id = $1
-           AND (request_body IS NOT NULL OR response_body IS NOT NULL OR system_prompt IS NOT NULL${rawTelemetryAvailable ? " OR raw_telemetry IS NOT NULL" : ""}
+           AND (request_body IS NOT NULL OR response_body IS NOT NULL${bodyStoreAvailable ? " OR body_store IS NOT NULL" : ""} OR system_prompt IS NOT NULL${rawTelemetryAvailable ? " OR raw_telemetry IS NOT NULL" : ""}
              OR metadata IS NOT NULL OR usage_event IS NOT NULL OR configuration IS NOT NULL OR context IS NOT NULL)`,
         [projectId],
       );

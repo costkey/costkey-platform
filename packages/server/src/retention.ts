@@ -5,6 +5,7 @@ import { requireAuth } from "./auth.js";
 import { roleCanManageWorkspace } from "./permissions.js";
 import { purgeExpiredFrames } from "./frames.js";
 import { purgeExpiredReplay } from "./replay.js";
+import { dropExpiredBodies, transcriptStore } from "./transcript-store.js";
 
 export interface RetentionResult {
   runId: string;
@@ -18,6 +19,8 @@ export interface RetentionResult {
   deletedFrames?: number;
   /** Browser replay chunks and assets older than body retention. */
   deletedReplay?: number;
+  /** Calls' bodies dropped from TranscriptDB (TDB_URL), by body retention. */
+  droppedTranscripts?: number;
   blockedProjects?: string[];
   completedAt: string;
 }
@@ -58,13 +61,14 @@ async function oldRowKinds(
   bodyCutoff: Date,
   metadataCutoff: Date,
   rawTelemetryPresent = "",
+  bodyStorePresent = "",
 ): Promise<{ body: boolean; detail: boolean }> {
   const result = await client.query(
     `SELECT
        EXISTS (
          SELECT 1 FROM events e
          WHERE project_id = $1 AND timestamp < $2
-           AND (request_body IS NOT NULL OR response_body IS NOT NULL OR system_prompt IS NOT NULL ${rawTelemetryPresent}
+           AND (request_body IS NOT NULL OR response_body IS NOT NULL OR system_prompt IS NOT NULL ${rawTelemetryPresent} ${bodyStorePresent}
              OR metadata IS NOT NULL OR context IS NOT NULL OR configuration IS NOT NULL OR usage_event IS NOT NULL)
          UNION ALL
          SELECT 1 FROM usage_components
@@ -126,6 +130,16 @@ export async function runRetention(pool: pg.Pool, now = new Date(), orgId?: stri
     );
     const rawTelemetrySet = rawTelemetryColumn.rows[0]?.available ? "raw_telemetry = NULL," : "";
     const rawTelemetryPresent = rawTelemetryColumn.rows[0]?.available ? "OR e.raw_telemetry IS NOT NULL" : "";
+    // Bodies in TranscriptDB: the row's mark is cleared here and the bodies
+    // are dropped from TranscriptDB after this transaction commits.
+    const bodyStoreColumn = await client.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'events' AND column_name = 'body_store'
+       ) AS available`,
+    );
+    const bodyStoreSet = bodyStoreColumn.rows[0]?.available ? "body_store = NULL," : "";
+    const bodyStorePresent = bodyStoreColumn.rows[0]?.available ? "OR e.body_store IS NOT NULL" : "";
     const aggregateAvailable = Boolean(aggregateTable.rows[0]?.table_name);
     const checkpointAvailable = Boolean(checkpointTable.rows[0]?.table_name);
     // A period whose change the rollup has not taken in yet keeps its detail.
@@ -143,6 +157,7 @@ export async function runRetention(pool: pg.Pool, now = new Date(), orgId?: stri
       ? `, content_status = CASE
            WHEN COALESCE(e.content_status, 'unknown') NOT IN ('redacted', 'deleted_by_user')
              AND (e.request_body IS NOT NULL OR e.response_body IS NOT NULL OR e.system_prompt IS NOT NULL
+               ${bodyStorePresent}
                OR COALESCE(e.metadata ? 'prompt', FALSE)
                OR COALESCE(e.metadata ? 'prompts', FALSE)
                OR COALESCE(e.metadata ? 'completion', FALSE)
@@ -170,7 +185,7 @@ export async function runRetention(pool: pg.Pool, now = new Date(), orgId?: stri
       const metadataCutoff = new Date(now.getTime() - Number(project.metadata_retention_days) * 86_400_000);
       const bodyCutoff = new Date(now.getTime() - Number(project.body_retention_days) * 86_400_000);
       const aggregateCutoff = new Date(now.getTime() - Number(project.aggregate_retention_days) * 86_400_000);
-      const kinds = await oldRowKinds(client, project.id, bodyCutoff, metadataCutoff, rawTelemetryPresent);
+      const kinds = await oldRowKinds(client, project.id, bodyCutoff, metadataCutoff, rawTelemetryPresent, bodyStorePresent);
       const aggregateOld = aggregateAvailable
         && Boolean((await client.query("SELECT EXISTS (SELECT 1 FROM daily_cost_aggregates WHERE project_id = $1 AND day < $2::date) AS found", [project.id, aggregateCutoff])).rows[0]?.found);
       if (!kinds.body && !kinds.detail && !aggregateOld) {
@@ -207,6 +222,7 @@ export async function runRetention(pool: pg.Pool, now = new Date(), orgId?: stri
              response_body = NULL,
              system_prompt = NULL,
              ${rawTelemetrySet}
+             ${bodyStoreSet}
              metadata = CASE WHEN e.metadata IS NULL THEN NULL ELSE '{}'::jsonb END,
              configuration = NULL,
              context = ${scrubJsonExpression("e.context")}${expiredStatusSet}
@@ -215,7 +231,7 @@ export async function runRetention(pool: pg.Pool, now = new Date(), orgId?: stri
            AND e.created_at < $3
            -- Only rows the scrub still changes: a scrubbed row is never rewritten again.
            AND (e.request_body IS NOT NULL OR e.response_body IS NOT NULL OR e.system_prompt IS NOT NULL
-             ${rawTelemetryPresent}
+             ${rawTelemetryPresent} ${bodyStorePresent}
              OR (e.metadata IS NOT NULL AND e.metadata <> '{}'::jsonb) OR e.configuration IS NOT NULL
              OR e.context IS DISTINCT FROM ${scrubJsonExpression("e.context")})`,
         [project.id, bodyCutoff, sourceFence],
@@ -333,7 +349,20 @@ export async function runRetention(pool: pg.Pool, now = new Date(), orgId?: stri
       console.warn("[costkey] Replay retention failed:", error instanceof Error ? error.message : error);
       return 0;
     });
-    return { runId, redactedBodies, deletedEvents, deletedAggregates, deletedUsageComponents, deletedTraces, deletedExecutions, deletedFrames, deletedReplay, blockedProjects, completedAt };
+    // Every project, not only those with rows scrubbed above: a session still
+    // active at an earlier run is dropped once it goes quiet.
+    let droppedTranscripts = 0;
+    const bodyStore = transcriptStore();
+    if (bodyStore) {
+      for (const project of projects.rows as Array<{ id: string; body_retention_days: number }>) {
+        const bodyCutoff = new Date(now.getTime() - Number(project.body_retention_days) * 86_400_000);
+        droppedTranscripts += await dropExpiredBodies(bodyStore, project.id, bodyCutoff).catch((error) => {
+          console.warn(`[costkey] TranscriptDB retention failed for ${project.id}:`, error instanceof Error ? error.message : error);
+          return 0;
+        });
+      }
+    }
+    return { runId, redactedBodies, deletedEvents, deletedAggregates, deletedUsageComponents, deletedTraces, deletedExecutions, deletedFrames, deletedReplay, droppedTranscripts, blockedProjects, completedAt };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     await pool.query(

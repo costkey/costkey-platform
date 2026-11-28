@@ -16,6 +16,7 @@ import { createQualityRouter } from "./quality-api.js";
 import { createFeatureMappingsRouter } from "./feature-mappings.js";
 import { listAccessibleProjects, roleCanManageWorkspace } from "./permissions.js";
 import { projectDsn } from "./public-url.js";
+import { deleteProjectBodies, hydrateBodies, TranscriptStoreError } from "./transcript-store.js";
 
 let resend: Resend | null = null;
 
@@ -349,7 +350,8 @@ export function createApiRouter(pool: pg.Pool, options: { boardSnapshots?: boole
         res.status(404).json({ error: "Event not found" });
         return;
       }
-      res.json({ event: result.rows[0] });
+      const [event] = await hydrateBodies(projectId, [result.rows[0] as Record<string, unknown>]);
+      res.json({ event });
     } catch (err) {
       console.error("[costkey] API error:", err);
       res.status(500).json({ error: "Internal server error" });
@@ -810,6 +812,14 @@ export function createApiRouter(pool: pg.Pool, options: { boardSnapshots?: boole
       const user = (req as any).user;
       if (user.role !== "owner") {
         res.status(403).json({ error: "Only org owners can delete projects" });
+        return;
+      }
+      // Bodies in TranscriptDB go first: once the rows are gone nothing points at them.
+      try {
+        await deleteProjectBodies(pool, projectId);
+      } catch (error) {
+        console.error("[costkey] Project delete: TranscriptDB delete failed:", error);
+        res.status(error instanceof TranscriptStoreError && error.status === 503 ? 503 : 502).json({ error: "The project's captured bodies could not be deleted; nothing was deleted" });
         return;
       }
 

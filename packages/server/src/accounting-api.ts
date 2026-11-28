@@ -1,4 +1,5 @@
 import type { Request, Response, Router } from "express";
+import { hydrateBodies } from "./transcript-store.js";
 import { scopeSite } from "./scope-site.js";
 import { findBusinessLogicFrame } from "./ingest.js";
 import type { StackFrame } from "@costkey/shared";
@@ -1302,7 +1303,8 @@ export function createAccountingRouter(pool: pg.Pool): Router {
         [...params, limit, offset],
       );
       const total = await pool.query(`SELECT COUNT(*)::int AS count FROM events e WHERE ${clauses.join(" AND ")}`, params);
-      res.json({ events: result.rows.map((row) => exposeEvent(row as Record<string, unknown>, restricted)), total: number(total.rows[0]?.count, 0), limit, offset, sort: sort.value });
+      const rows = await hydrateBodies(projectId, result.rows as Array<Record<string, unknown>>, { skip: restricted });
+      res.json({ events: rows.map((row) => exposeEvent(row, restricted)), total: number(total.rows[0]?.count, 0), limit, offset, sort: sort.value });
     } catch (err) {
       console.error("[costkey] Accounting events error:", err);
       res.status(500).json({ error: "Failed to fetch events" });
@@ -1317,7 +1319,7 @@ export function createAccountingRouter(pool: pg.Pool): Router {
       );
       if (result.rows.length === 0) { res.status(404).json({ error: "Event not found" }); return; }
       const sourceRestricted = !await sourceAccessAllowed(pool, String(req.params["projectId"]), user(req).role);
-      const row = result.rows[0] as Record<string, unknown>;
+      const [row] = await hydrateBodies(String(req.params["projectId"]), [result.rows[0] as Record<string, unknown>], { skip: sourceRestricted });
       // A call with no code of its own (made on a framework's task) shows the
       // code that opened the span it ran in.
       let scope: Awaited<ReturnType<typeof scopeSite>> = null;
@@ -1597,7 +1599,7 @@ export function createAccountingRouter(pool: pg.Pool): Router {
                 content_status, feature_source, feature_mapping_id,
                 feature_mapping_action_id, feature_original,
                 call_site_raw, call_site_frames, bl_function, bl_file, bl_line,
-                context, metadata, system_prompt, request_body, response_body,
+                context, metadata, system_prompt, request_body, response_body, body_store,
                 span_id, native_units, release, frames AS screen_frames, url AS pricing_url
          FROM events
          WHERE project_id = $1 AND trace_id = $2
@@ -1632,6 +1634,7 @@ export function createAccountingRouter(pool: pg.Pool): Router {
          ORDER BY observed_at ASC, id ASC`,
         params,
       );
+      await hydrateBodies(projectId, events.rows as Array<Record<string, unknown>>, { skip: restricted });
       const summary = { ...serializeTrace(summaryResult.rows[0] as Record<string, unknown>), retry: (await loadRetries(pool, projectId, [traceId])).get(traceId) ?? null };
       const usageComponents = components.rows.map((row) => restricted
         ? {

@@ -1107,6 +1107,13 @@ export async function initDatabase(): Promise<void> {
     ALTER TABLE events ADD COLUMN IF NOT EXISTS frames JSONB;
   `));
 
+  // ── Where a call's bodies are ──
+  // NULL: request_body and response_body hold them. 'tdb': they are in
+  // TranscriptDB (TDB_URL) and those columns are NULL. See transcript-store.ts.
+  await withMigrationLock(p, (client) => client.query(`
+    ALTER TABLE events ADD COLUMN IF NOT EXISTS body_store TEXT;
+  `));
+
   // Ingest sets content_status and feature_source on every new event, so only
   // rows stored before those columns existed need them. Run this once: as a
   // startup statement it rewrote every 'unknown' row on each boot while the

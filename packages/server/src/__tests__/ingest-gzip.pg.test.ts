@@ -8,6 +8,7 @@ import { initDatabase } from "../db.js";
 import { createIngestRouter } from "../ingest.js";
 import { ensurePlatformSchema } from "../platform-storage.js";
 import { configureRequestParsing } from "../request-parsing.js";
+import { hydrateBodies } from "../transcript-store.js";
 
 const connectionString = process.env["ACCOUNTING_TEST_DATABASE_URL"];
 
@@ -42,8 +43,10 @@ test("a gzipped batch is unpacked and a large prompt is stored whole", { skip: !
         body: packed,
       });
       assert.equal(response.status, 202, await response.text());
-      const stored = await pool.query<{ request_body: Record<string, unknown> | null }>("SELECT request_body FROM events WHERE project_id = $1", [projectId]);
-      const body = stored.rows[0]?.request_body;
+      // Read as the API does: from Postgres, or TranscriptDB when TDB_URL is set.
+      const stored = await pool.query<{ id: string; request_body: Record<string, unknown> | null; body_store: string | null }>(
+        "SELECT id, request_body, body_store FROM events WHERE project_id = $1", [projectId]);
+      const body = (await hydrateBodies(projectId, stored.rows))[0]?.request_body;
       assert.ok(body, "the request body is stored");
       assert.equal(body["instructions"], instructions, "the prompt is stored whole");
       assert.equal(body["__costkey_truncated__"], undefined);

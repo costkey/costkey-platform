@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { hydrateBodies } from "../transcript-store.js";
 
 /**
  * Turn a run's captured prompts, responses and tool payloads into a compact
@@ -134,7 +135,7 @@ export async function loadRunTranscript(pool: pg.Pool | pg.PoolClient, projectId
   const [calls, spans] = await Promise.all([
     pool.query(
       `SELECT id, model, timestamp, system_prompt, request_body::text AS request_body, response_body::text AS response_body,
-              metadata::text AS metadata
+              body_store, metadata::text AS metadata
        FROM events
        WHERE project_id = $1 AND trace_id = $2 AND COALESCE(event_type, 'call') = 'call'
        ORDER BY timestamp ASC, id ASC
@@ -154,7 +155,7 @@ export async function loadRunTranscript(pool: pg.Pool | pg.PoolClient, projectId
   let question: string | null = null;
   let answer: string | null = null;
   const steps: Array<{ at: number; text: string }> = [];
-  const callRows = calls.rows as Array<Record<string, unknown>>;
+  const callRows = await hydrateBodies(projectId, calls.rows as Array<Record<string, unknown>>, { format: "text" });
   for (const [index, row] of callRows.entries()) {
     const metadata = parse(row.metadata) as Record<string, unknown> | null;
     const request = requestMessages(row.request_body ?? metadata?.["prompt"] ?? metadata?.["prompts"]);

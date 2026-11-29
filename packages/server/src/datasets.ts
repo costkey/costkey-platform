@@ -1,6 +1,7 @@
 import { Router as createRouter, type Request, type Response, type Router } from "express";
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
+import { hydrateBodies } from "./transcript-store.js";
 import { requireAuth } from "./auth.js";
 import { assertProjectAccess, roleCanReadContent } from "./permissions.js";
 
@@ -274,11 +275,11 @@ export function createDatasetsRouter(pool: pg.Pool): Router {
     const note = cleanText(req.body?.note, "note", MAX_NOTE, false);
     const expected = cleanExpected(req.body?.expected);
     const event = await pool.query(
-      `SELECT id, trace_id, provider, model, request_body, response_body, frames
+      `SELECT id, trace_id, provider, model, request_body, response_body, body_store, frames
        FROM events WHERE project_id = $1 AND id = $2 AND COALESCE(event_type, 'call') = 'call'`,
       [projectId, eventId],
     );
-    const call = event.rows[0] as Record<string, unknown> | undefined;
+    const [call] = await hydrateBodies(projectId, event.rows as Array<Record<string, unknown>>);
     if (!call) throw new HttpError(404, "Call not found");
     const input = call.request_body == null ? null : JSON.stringify(parseJson(call.request_body));
     const output = call.response_body == null ? null : JSON.stringify(parseJson(call.response_body));
@@ -408,7 +409,9 @@ export function createDatasetsRouter(pool: pg.Pool): Router {
     const cases = await pool.query(
       `WITH candidate AS (
          SELECT e.case_id, MIN(e.trace_id) AS trace_id, SUM(e.cost_usd) AS cost, COUNT(*) AS calls,
-                (ARRAY_AGG(e.response_body ORDER BY e.timestamp DESC))[1] AS response_body
+                (ARRAY_AGG(e.response_body ORDER BY e.timestamp DESC))[1] AS response_body,
+                (ARRAY_AGG(e.id ORDER BY e.timestamp DESC))[1] AS response_event_id,
+                (ARRAY_AGG(e.body_store ORDER BY e.timestamp DESC))[1] AS body_store
          FROM events e
          WHERE e.project_id = $1 AND e.execution_id = $2 AND e.case_id IS NOT NULL
            AND COALESCE(e.event_type, 'call') = 'call'
@@ -416,7 +419,7 @@ export function createDatasetsRouter(pool: pg.Pool): Router {
        )
        SELECT di.id, di.label, di.note, di.frame_sha256, di.output, di.source_event_id, di.trace_id AS source_trace_id,
               src.cost_usd AS original_cost, src.model AS original_model,
-              c.trace_id, c.cost, c.calls, c.response_body,
+              c.trace_id, c.cost, c.calls, c.response_body, c.response_event_id, c.body_store,
               s.value AS score, s.comment AS reason
        FROM candidate c
        JOIN dataset_items di ON di.id = c.case_id AND di.dataset_id = $3
@@ -425,6 +428,8 @@ export function createDatasetsRouter(pool: pg.Pool): Router {
        ORDER BY di.created_at ASC, di.id ASC`,
       [projectId, executionId, dataset.id],
     );
+    // The candidate's last response, from TranscriptDB when it is there.
+    await hydrateBodies(projectId, cases.rows as Array<Record<string, unknown>>, { idKey: "response_event_id", requestKey: null });
     const row = run.rows[0] as Record<string, unknown>;
     res.json({
       run: { executionId: row.id, name: row.name, configuration: row.configuration ?? null, datasetRevision: row.dataset_revision, state: row.state, startedAt: row.started_at, endedAt: row.ended_at },

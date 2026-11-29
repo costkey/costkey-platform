@@ -7,6 +7,7 @@ import { initDatabase } from "../db.js";
 import { createIngestRouter } from "../ingest.js";
 import { ensurePlatformSchema } from "../platform-storage.js";
 import { configureRequestParsing } from "../request-parsing.js";
+import { hydrateBodies } from "../transcript-store.js";
 
 const connectionString = process.env["ACCOUNTING_TEST_DATABASE_URL"];
 
@@ -50,11 +51,12 @@ test("a streamed call is stored as the assembled response", { skip: !connectionS
         body: JSON.stringify(batch),
       });
       assert.equal(response.status, 202, await response.text());
-      const stored = await pool.query<{ response_body: Record<string, unknown> | null; metadata: Record<string, unknown> | null; output_tokens: number }>(
-        "SELECT response_body, metadata, output_tokens FROM events WHERE project_id = $1",
+      // Read as the API does: from Postgres, or TranscriptDB when TDB_URL is set.
+      const stored = await pool.query<{ id: string; response_body: Record<string, unknown> | null; body_store: string | null; metadata: Record<string, unknown> | null; output_tokens: number }>(
+        "SELECT id, response_body, body_store, metadata, output_tokens FROM events WHERE project_id = $1",
         [projectId],
       );
-      const row = stored.rows[0];
+      const row = (await hydrateBodies(projectId, stored.rows))[0];
       const body = row?.response_body;
       assert.ok(body, "the response body is stored");
       assert.equal(body["__costkey_stream__"], undefined, "the stream is not stored as events");

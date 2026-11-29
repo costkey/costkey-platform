@@ -72,6 +72,8 @@ export const events = pgTable("events", {
   systemPrompt: text("system_prompt"),
   requestBody: jsonb("request_body"),
   responseBody: jsonb("response_body"),
+  /** NULL: the bodies are in request_body/response_body. 'tdb': they are in TranscriptDB. */
+  bodyStore: text("body_store"),
   /** Provider-reported image output token breakdown when available. */
   imageOutputTokens: integer("image_output_tokens"),
 

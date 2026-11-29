@@ -1,6 +1,7 @@
 import type { Request, Response, Router } from "express";
 import { Router as createRouter } from "express";
 import type pg from "pg";
+import { deleteProjectBodies, hydrateBodies, TranscriptStoreError } from "./transcript-store.js";
 import { requireAuth } from "./auth.js";
 import {
   canAccessProject,
@@ -257,6 +258,13 @@ async function exportEvents(pool: pg.Pool, req: Request, res: Response): Promise
        ) AS available`,
     );
     const hasContentStatus = Boolean(contentStatusColumn.rows[0]?.available);
+    const bodyStoreColumn = await client.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'events' AND column_name = 'body_store'
+       ) AS available`,
+    );
+    const eventBodyStore = bodyStoreColumn.rows[0]?.available ? "e.body_store" : "NULL::text";
     const canonical = usageTable.rows[0]?.table_name
       ? chargesCte({ project: "$1" })
       : `WITH charges AS (
@@ -275,7 +283,7 @@ async function exportEvents(pool: pg.Pool, req: Request, res: Response): Promise
     const enrichedFields = includeContent
       ? `e.status_code AS event_status_code, e.lifecycle_state AS event_lifecycle_state,
          ${eventContentStatus} AS event_content_status, e.request_body AS event_request_body,
-         e.response_body AS event_response_body, e.system_prompt AS event_system_prompt,
+         e.response_body AS event_response_body, ${eventBodyStore} AS event_body_store, e.system_prompt AS event_system_prompt,
          e.call_site_raw AS event_call_site_raw, e.call_site_frames AS event_call_site_frames,
          e.bl_file AS event_bl_file, e.bl_line AS event_bl_line`
       : `e.status_code AS event_status_code, e.lifecycle_state AS event_lifecycle_state,
@@ -378,6 +386,11 @@ async function exportEvents(pool: pg.Pool, req: Request, res: Response): Promise
         chunkParams,
       );
       if (result.rows.length === 0) break;
+      if (includeContent) {
+        await hydrateBodies(projectId, result.rows, {
+          idKey: "record_id", requestKey: "event_request_body", responseKey: "event_response_body", storeKey: "event_body_store", skip: restricted,
+        });
+      }
       for (const rawRow of result.rows as Array<Record<string, unknown>>) {
         const row = exportRow(rawRow, includeContent, restricted, sourceAllowed);
         const serialized = format === "json" ? `${first ? "" : ","}${JSON.stringify(row)}` : csvLine(row, columns) + "\n";
@@ -637,6 +650,14 @@ export function createPlatformRouter(pool: pg.Pool): Router {
       const projectId = String(req.params.projectId);
       if (!await canAccessProject(pool, user, projectId)) { res.status(404).json({ error: "Project not found" }); return; }
       if (req.body?.confirmProjectId !== projectId) { res.status(400).json({ error: "confirmProjectId must match the project" }); return; }
+      // Bodies in TranscriptDB go first: once the rows are gone nothing points at them.
+      try {
+        await deleteProjectBodies(pool, projectId);
+      } catch (error) {
+        console.error("[costkey] Project delete: TranscriptDB delete failed:", error);
+        res.status(error instanceof TranscriptStoreError && error.status === 503 ? 503 : 502).json({ error: "The project's captured bodies could not be deleted; nothing was deleted" });
+        return;
+      }
       const client = await pool.connect();
       try {
         await client.query("BEGIN");

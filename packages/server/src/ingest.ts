@@ -26,6 +26,7 @@ import { recordRelease } from "./releases.js";
 import { enqueueIngestBatch } from "./ingest-queue.js";
 import { cleanFrameRefs } from "./frames.js";
 import type { ServerExtractor } from "./telemetry/types.js";
+import { BODY_STORE_TDB, storeBatchBodies, transcriptStore, type TranscriptPut } from "./transcript-store.js";
 
 function textFromContent(content: unknown): string | null {
   if (typeof content === "string") return content;
@@ -876,6 +877,9 @@ export async function ingestBatch(
     : [];
   let acceptedCount = 0;
   const rejected: IngestRejection[] = [];
+  // With TranscriptDB configured, calls' bodies go there (see transcript-store.ts).
+  const bodyStore = transcriptStore();
+  const transcripts: TranscriptPut[] = [];
 
   // Batch insert events
   const client = await pool.connect();
@@ -891,6 +895,8 @@ export async function ingestBatch(
     await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [accountingLockKey(projectId)]);
 
     for (const { index, event, expansionError } of batch) {
+      // This call's bodies, for TranscriptDB once the event is stored.
+      let transcript: TranscriptPut | null = null;
       const handleEvent = async (): Promise<void> => {
           if (expansionError) throw expansionError;
           const rawEvent = event as unknown as Record<string, unknown>;
@@ -1108,6 +1114,11 @@ export async function ingestBatch(
               : telemetry.stored)
             : null;
 
+          const requestBody = truncateBody(event.requestBody);
+          const responseBody = truncateBody(event.responseBody);
+          const bodiesToTranscripts = bodyStore !== null && accounting.eventType === "call"
+            && (requestBody !== null || responseBody !== null);
+
           const inserted = await client.query(
             `INSERT INTO events (
               id, timestamp, project_id, provider, model, url, method, status_code,
@@ -1125,8 +1136,8 @@ export async function ingestBatch(
               cost_basis, cost_source, cost_currency, unit_kind, unit_value,
               unit, aggregation, revision, entity_type, entity_id, pricing_id, pricing_date, sequence,
               content_status, feature_source, feature_mapping_id, feature_mapping_action_id, feature_original,
-              span_id, sdk_version, native_units, raw_telemetry, frames
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69,$70,$71,$72,$73,$74,$75,$76,$77)
+              span_id, sdk_version, native_units, raw_telemetry, frames, body_store
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66,$67,$68,$69,$70,$71,$72,$73,$74,$75,$76,$77,$78)
             ON CONFLICT (project_id, id) DO NOTHING`,
             [
               event.id, event.timestamp, projectId,
@@ -1145,8 +1156,8 @@ export async function ingestBatch(
               event.context ? JSON.stringify(event.context) : null,
               truncateBody(event.metadata ?? extractMetadata(event.requestBody, event.responseBody)),
               event.systemPrompt ?? extractSystemPrompt(event.requestBody),
-              truncateBody(event.requestBody),
-              truncateBody(event.responseBody),
+              bodiesToTranscripts ? null : requestBody,
+              bodiesToTranscripts ? null : responseBody,
               release,
               blFunction, blFile, blLine,
               event.usage?.imageOutputTokens ?? null,
@@ -1197,10 +1208,21 @@ export async function ingestBatch(
               nativeUnitsJson(event.usage),
               storedTelemetry,
               frameRefsJson(rawEvent["frames"]),
+              bodiesToTranscripts ? BODY_STORE_TDB : null,
             ],
           );
 
           if (inserted.rowCount === 0) return;
+          if (bodiesToTranscripts) {
+            transcript = {
+              id: String(event.id),
+              session: accounting.traceId ?? String(event.id),
+              time: String(event.timestamp),
+              meta: { provider: event.provider ?? accounting.provider ?? null, model: event.model ?? accounting.model ?? null },
+              body: requestBody === null ? null : event.requestBody,
+              response: responseBody === null ? null : event.responseBody,
+            };
+          }
 
           await recordAccountingEvent(client, projectId, rawEvent);
 
@@ -1265,6 +1287,7 @@ export async function ingestBatch(
         await handleEvent();
         await client.query("RELEASE SAVEPOINT costkey_event");
         acceptedCount += 1;
+        if (transcript) transcripts.push(transcript);
       } catch (err) {
         await client.query("ROLLBACK TO SAVEPOINT costkey_event");
         const known = err instanceof InvalidAccountingEventError || err instanceof AccountingConflictError;
@@ -1282,6 +1305,11 @@ export async function ingestBatch(
     if (frameStatsBatch.length > 0) {
       await updateFrameStatsBatch(client, projectId, frameStatsBatch);
     }
+
+    // Bodies are durable in TranscriptDB (or written back to Postgres) before
+    // the rows that point at them commit. A retry after a failed commit gets
+    // "duplicate" from TranscriptDB.
+    if (bodyStore && transcripts.length > 0) await storeBatchBodies(client, bodyStore, projectId, transcripts);
 
     if (options.beforeCommit) await options.beforeCommit(client);
     await client.query("COMMIT");

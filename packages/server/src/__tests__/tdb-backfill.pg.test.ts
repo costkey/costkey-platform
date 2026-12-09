@@ -11,7 +11,7 @@ import jwt from "jsonwebtoken";
 import pg from "pg";
 import { initDatabase, shutdownDatabase } from "../db.js";
 import { createApp } from "../index.js";
-import { backfillBodies } from "../tdb-backfill.js";
+import { backfillBodies, checkAgainst } from "../tdb-backfill.js";
 import { configureTranscriptStore, TranscriptStore, type StoredBodies } from "../transcript-store.js";
 
 /**
@@ -36,6 +36,8 @@ let baseUrl = "";
 let tdbUrl = "";
 let tdbProcess: ChildProcess | null = null;
 let tdbRoot = "";
+let reference: pg.Pool | null = null;
+const referenceName = `bf_ref_${suffix}`;
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -165,6 +167,10 @@ after(async () => {
   await pool.query("DELETE FROM projects WHERE id = $1", [projectId]).catch(() => undefined);
   await pool.query("DELETE FROM users WHERE org_id = $1", [orgId]).catch(() => undefined);
   await pool.query("DELETE FROM orgs WHERE id = $1", [orgId]).catch(() => undefined);
+  if (reference) {
+    await reference.end();
+    await pool.query(`DROP DATABASE IF EXISTS ${referenceName}`).catch(() => undefined);
+  }
   await pool.end();
   await shutdownDatabase();
   if (tdbProcess) {
@@ -239,6 +245,42 @@ test("the rest moves on the next run, and the console reads every call from Tran
   assert.equal(again.moved, 0);
 });
 
+/** A copy of the calls as they were before the move, in their own database. */
+async function makeReference(): Promise<pg.Pool> {
+  await pool.query(`CREATE DATABASE ${referenceName}`);
+  const url = new URL(connectionString!);
+  url.pathname = `/${referenceName}`;
+  const copy = new pg.Pool({ connectionString: url.toString(), max: 2 });
+  await copy.query("CREATE TABLE events (id text, project_id text, timestamp timestamptz, request_body jsonb, response_body jsonb)");
+  for (const event of sent) {
+    await copy.query("INSERT INTO events VALUES ($1, $2, $3, $4, $5)", [
+      event["id"], projectId, event["timestamp"],
+      event["requestBody"] === undefined ? null : JSON.stringify(event["requestBody"]),
+      JSON.stringify(event["responseBody"]),
+    ]);
+  }
+  return copy;
+}
+
+test("a check against a copy from before the move passes, and finds a lost or changed call", { skip: !canRun }, async () => {
+  configureTranscriptStore(store());
+  reference = await makeReference();
+  const ok = await checkAgainst(pool, reference, { projects: [projectId], batchSize: 2 });
+  assert.deepEqual(ok, { calls: ids.length, fromTranscriptDB: ids.length, fromPostgres: 0, failed: 0, failures: [] });
+
+  const lost = `evt_lost_${suffix}`;
+  await reference.query("INSERT INTO events VALUES ($1, $2, now(), '{\"model\": \"m\"}', NULL)", [lost, projectId]);
+  await reference.query(`UPDATE events SET response_body = jsonb_set(response_body, '{stop_reason}', '"end_turn"') WHERE id = $1`, [ids[1]]);
+  const bad = await checkAgainst(pool, reference, { projects: [projectId] });
+  assert.equal(bad.failed, 2);
+  assert.deepEqual(
+    bad.failures.map((failure) => `${failure.id} ${failure.reason}`).sort(),
+    [`${ids[1]} response body different`, `${lost} missing`].sort(),
+  );
+  await reference.query("DELETE FROM events WHERE id = $1", [lost]);
+  await reference.query(`UPDATE events SET response_body = jsonb_set(response_body, '{stop_reason}', '"tool_use"') WHERE id = $1`, [ids[1]]);
+});
+
 test("--to-postgres puts every body back", { skip: !canRun }, async () => {
   const result = await backfillBodies(pool, store(), { projects: [projectId], direction: "postgres", batchSize: 3 });
   assert.deepEqual({ moved: result.moved, failed: result.failed }, { moved: ids.length, failed: 0 });
@@ -252,4 +294,6 @@ test("--to-postgres puts every body back", { skip: !canRun }, async () => {
   configureTranscriptStore(null);
   const detail = await get(`/api/v1/projects/${projectId}/events/${ids[1]}`);
   assert.deepEqual(detail.body.event.request_body, sent[1]!["requestBody"]);
+  const check = await checkAgainst(pool, reference!, { projects: [projectId] });
+  assert.deepEqual({ fromPostgres: check.fromPostgres, failed: check.failed }, { fromPostgres: ids.length, failed: 0 });
 });

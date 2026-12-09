@@ -215,7 +215,7 @@ function errorMessage(error: unknown): string {
 }
 
 /** Split puts so no single request to TranscriptDB grows past the request or byte limit. */
-function putChunks(items: TranscriptPut[]): TranscriptPut[][] {
+export function putChunks(items: TranscriptPut[]): TranscriptPut[][] {
   const chunks: TranscriptPut[][] = [];
   let current: TranscriptPut[] = [];
   let bytes = 0;

@@ -189,6 +189,28 @@ describe("price catalog resolution", () => {
     assert.equal(versions.resolve({ provider: "anthropic", model: "claude-sonnet-5", at: "2026-09-15T00:00:00Z" })?.price.id, "v1");
     assert.equal(versions.resolve({ provider: "anthropic", model: "claude-sonnet-5", at: "2026-10-05T00:00:00Z" })?.price.id, "v2");
   });
+
+  it("prices Sarvam Prism, which no public catalog lists, from its rupee price", () => {
+    const priced = all.price({ provider: "sarvam", model: "sarvam-prism", usage: { inputTokens: 1_530, outputTokens: 0 } });
+    assert.ok(priced, "a Prism call has a price");
+    assert.equal(priced.source, "costkey");
+    assert.ok(Math.abs(priced.cost - 1_530 * (4 / 1_000_000 / 88)) < 1e-12);
+  });
+
+  it("prices a Jev version before the catalogs list it, and the listed price once they do", () => {
+    const jev = catalog(
+      normalizeLiteLlm({ "typesafe/jev-latest": { litellm_provider: "typesafe", input_cost_per_token: 4.2e-8, output_cost_per_token: 0 } }),
+      curatedPrices(),
+    );
+    const listed = jev.price({ provider: "typesafe", model: "jev-latest", usage: { inputTokens: 1_000, outputTokens: 0 } });
+    assert.equal(listed?.source, "litellm");
+    assert.equal(listed?.match, "exact");
+    const unlisted = jev.price({ provider: "typesafe", model: "jev-1.15.0", usage: { inputTokens: 1_000, outputTokens: 0 } });
+    assert.ok(unlisted, "a Jev version no catalog lists yet still has a price");
+    assert.equal(unlisted.source, "costkey");
+    assert.equal(unlisted.match, "inferred");
+    assert.ok(Math.abs(unlisted.cost - 1_000 * 4.2e-8) < 1e-12);
+  });
 });
 
 describe("Vercel AI Gateway prices", () => {

@@ -1,5 +1,8 @@
 import type { CatalogPrice, PriceRates } from "./types.js";
 
+/** Sarvam publishes rupee prices; converted at this rate. */
+const INR_PER_USD = 88;
+
 /**
  * Prices the public catalogs don't carry or carry stale. These win over
  * synced prices, so each one cites the vendor's own page and should be
@@ -40,11 +43,17 @@ const CURATED: Array<{ provider: string; models: string[]; rates: PriceRates; so
   { provider: "cartesia", models: ["*"], rates: { perCharacter: 0.0000374 }, source: "https://www.cartesia.ai/pricing" },
   // https://jina.ai/api-dashboard — token packs at $0.05 per 1M tokens.
   { provider: "jina", models: ["*"], rates: { input: 0.00000005, output: 0 }, source: "https://jina.ai/api-dashboard" },
-  // https://docs.sarvam.ai/api-reference-docs/getting-started/pricing — INR rates at ₹88/$:
+  // https://docs.sarvam.ai/api-reference-docs/getting-started/pricing — INR rates:
   // Bulbul v3 ₹30 and v2 ₹15 per 10k characters; speech to text ₹30 per hour.
-  { provider: "sarvam", models: ["bulbul:v3"], rates: { perCharacter: 30 / 10_000 / 88 }, source: "https://docs.sarvam.ai/api-reference-docs/getting-started/pricing" },
-  { provider: "sarvam", models: ["bulbul:v2", "bulbul:v1"], rates: { perCharacter: 15 / 10_000 / 88 }, source: "https://docs.sarvam.ai/api-reference-docs/getting-started/pricing" },
-  { provider: "sarvam", models: ["saarika:v2.5", "saarika:v2", "saaras:v3", "saaras:v2.5", "saaras:v2"], rates: { perSecond: 30 / 3600 / 88 }, source: "https://docs.sarvam.ai/api-reference-docs/getting-started/pricing" },
+  { provider: "sarvam", models: ["bulbul:v3"], rates: { perCharacter: 30 / 10_000 / INR_PER_USD }, source: "https://docs.sarvam.ai/api-reference-docs/getting-started/pricing" },
+  { provider: "sarvam", models: ["bulbul:v2", "bulbul:v1"], rates: { perCharacter: 15 / 10_000 / INR_PER_USD }, source: "https://docs.sarvam.ai/api-reference-docs/getting-started/pricing" },
+  { provider: "sarvam", models: ["saarika:v2.5", "saarika:v2", "saaras:v3", "saaras:v2.5", "saaras:v2"], rates: { perSecond: 30 / 3600 / INR_PER_USD }, source: "https://docs.sarvam.ai/api-reference-docs/getting-started/pricing" },
+  // https://docs.sarvam.ai/api/token-factory/models/sarvam-prism — Prism (POST /v2/systemone):
+  // ₹4 per 1M input tokens; output is ₹0 (it answers probabilities, not text). No public catalog lists it.
+  { provider: "sarvam", models: ["sarvam-prism"], rates: { input: 4 / 1_000_000 / INR_PER_USD, output: 0 }, source: "https://docs.sarvam.ai/api/token-factory/models/sarvam-prism" },
+  // https://typesafe.ai/pricing — Jev: $0.042 per 1M input tokens, output free, every version.
+  // The catalogs list each version only after release, so this prices a new one (jev-1.15.0) until they do.
+  { provider: "typesafe", models: ["jev-*"], rates: { input: 0.042 / 1_000_000, output: 0 }, source: "https://typesafe.ai/pricing" },
 ];
 
 export function curatedPrices(): CatalogPrice[] {

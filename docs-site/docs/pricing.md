@@ -33,7 +33,9 @@ CostKey syncs three public catalogs every 6 hours:
    for negotiated rates or self-hosted models.
 2. **Rates CostKey maintains** for APIs the catalogs miss or list stale: Exa,
    Firecrawl and Tavily credits, Rumik Silk, ElevenLabs Flash/Turbo, Deepgram
-   Aura, AssemblyAI Universal, Cartesia, Sarvam (converted from INR) and Jina.
+   Aura, AssemblyAI Universal, Cartesia, Sarvam Bulbul, Saarika and Prism
+   (converted from INR), Jina, and TypeSafe Jev versions the catalogs don't
+   list yet.
 3. **The synced catalog.**
 4. **A built-in table** for older models.
 

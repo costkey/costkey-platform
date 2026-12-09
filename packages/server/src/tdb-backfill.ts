@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -5,6 +6,8 @@ import {
   BODY_STORE_TDB,
   TranscriptStore,
   TranscriptStoreError,
+  configureTranscriptStore,
+  hydrateBodies,
   putChunks,
   tdbProject,
   type TranscriptPut,
@@ -16,6 +19,8 @@ import {
  *
  *   node packages/server/dist/tdb-backfill.js [--project ID]... [--batch 200] [--dry-run]
  *   node packages/server/dist/tdb-backfill.js --to-postgres [--project ID]...
+ *   node packages/server/dist/tdb-backfill.js --check-against REFERENCE_URL [--project ID]...
+ *   node packages/server/dist/tdb-backfill.js --migrate
  *
  * Reads DATABASE_URL, TDB_URL and TDB_TOKEN. The CostKey server must already
  * run with TDB_URL set to the same TranscriptDB, or moved calls show no bodies.
@@ -33,6 +38,13 @@ import {
  *
  * Each batch holds the project's retention lock, so it never interleaves with
  * body retention. Don't delete a project's captured content while it runs.
+ *
+ * --check-against reads a copy of the database taken before the move: every
+ * call with bodies there must read back the same here, through the console's
+ * read path (Postgres, or TranscriptDB for marked calls). It only reads.
+ *
+ * --migrate applies the server's schema and migrations without starting it:
+ * no schedulers, notifications or workers. For a copy of a live database.
  */
 
 export type BackfillDirection = "tdb" | "postgres";
@@ -234,6 +246,14 @@ async function toPostgres(
   return { moved: back.length, bytes: back.reduce((sum, b) => sum + (b.request?.length ?? 0) + (b.response?.length ?? 0), 0) };
 }
 
+/** Count a call left behind, keeping the reason for the first few. */
+function recorder(result: { failed: number; failures: BackfillFailure[] }, projectId: string): (id: string, reason: string) => void {
+  return (id, reason) => {
+    result.failed++;
+    if (result.failures.length < MAX_REPORTED) result.failures.push({ projectId, id, reason });
+  };
+}
+
 function megabytes(bytes: number): string {
   return `${(bytes / 1e6).toFixed(1)} MB`;
 }
@@ -254,10 +274,7 @@ export async function backfillBodies(pool: pg.Pool, store: TranscriptStore, opti
   const move = direction === "tdb" ? toTranscriptDB : toPostgres;
   for (const { projectId, calls } of pending) {
     result.projects++;
-    const fail = (id: string, reason: string) => {
-      result.failed++;
-      if (result.failures.length < MAX_REPORTED) result.failures.push({ projectId, id, reason });
-    };
+    const fail = recorder(result, projectId);
     const started = Date.now();
     let lastLog = started;
     let done = 0;
@@ -294,23 +311,130 @@ export async function backfillBodies(pool: pg.Pool, store: TranscriptStore, opti
   return result;
 }
 
-function parseArgs(argv: string[]): BackfillOptions {
-  const options: BackfillOptions = {};
+export interface CheckResult {
+  /** Calls with bodies in the reference database. */
+  calls: number;
+  /** Calls that read back the same, from TranscriptDB and from Postgres. */
+  fromTranscriptDB: number;
+  fromPostgres: number;
+  /** Calls missing, without bodies, or different. */
+  failed: number;
+  /** Why, for the first 100. */
+  failures: BackfillFailure[];
+}
+
+/**
+ * Every call with bodies in `reference` (a copy taken before the move) must read
+ * back the same from `pool`, through the console's read path. Reads only; uses
+ * the configured TranscriptDB (configureTranscriptStore or TDB_URL).
+ */
+export async function checkAgainst(
+  pool: pg.Pool,
+  reference: pg.Pool,
+  options: { projects?: string[]; batchSize?: number; log?: (line: string) => void } = {},
+): Promise<CheckResult> {
+  const batchSize = Math.max(1, options.batchSize ?? 500);
+  const log = options.log ?? (() => undefined);
+  const result: CheckResult = { calls: 0, fromTranscriptDB: 0, fromPostgres: 0, failed: 0, failures: [] };
+  const withBodies = "(request_body IS NOT NULL OR response_body IS NOT NULL)";
+  const projects = (await reference.query(
+    `SELECT DISTINCT project_id FROM events
+     WHERE ${withBodies}${options.projects ? " AND project_id = ANY($1::text[])" : ""}
+     ORDER BY project_id`,
+    options.projects ? [options.projects] : [],
+  )).rows.map((row) => String(row.project_id));
+  for (const projectId of projects) {
+    const fail = recorder(result, projectId);
+    let checked = 0;
+    let cursor: Cursor | null = null;
+    for (;;) {
+      const expected = (await reference.query(
+        `SELECT id, timestamp::text AS cursor_ts, request_body, response_body
+         FROM events
+         WHERE project_id = $1 AND ${withBodies}
+           ${cursor ? "AND (timestamp, id) > ($3::timestamptz, $4::text)" : ""}
+         ORDER BY timestamp, id
+         LIMIT $2`,
+        cursor ? [projectId, batchSize, cursor.ts, cursor.id] : [projectId, batchSize],
+      )).rows as Array<Record<string, unknown>>;
+      if (expected.length === 0) break;
+      const actual = (await pool.query(
+        "SELECT id, request_body, response_body, body_store FROM events WHERE project_id = $1 AND id = ANY($2::text[])",
+        [projectId, expected.map((row) => String(row["id"]))],
+      )).rows as Array<Record<string, unknown>>;
+      const marked = new Set(actual.filter((row) => row["body_store"] === BODY_STORE_TDB).map((row) => String(row["id"])));
+      await hydrateBodies(projectId, actual);
+      const byId = new Map(actual.map((row) => [String(row["id"]), row]));
+      for (const want of expected) {
+        result.calls++;
+        const id = String(want["id"]);
+        const got = byId.get(id);
+        if (!got) fail(id, "missing");
+        else if (got["request_body"] == null && got["response_body"] == null) fail(id, marked.has(id) ? "not in TranscriptDB" : "bodies gone");
+        else if (canonical(got["request_body"]) !== canonical(want["request_body"])) fail(id, "request body different");
+        else if (canonical(got["response_body"]) !== canonical(want["response_body"])) fail(id, "response body different");
+        else if (marked.has(id)) result.fromTranscriptDB++;
+        else result.fromPostgres++;
+      }
+      checked += expected.length;
+      const last = expected[expected.length - 1]!;
+      cursor = { ts: String(last["cursor_ts"]), id: String(last["id"]) };
+    }
+    log(`  ${projectId}: ${checked} call(s) checked`);
+  }
+  return result;
+}
+
+/** The server's schema and migrations, without starting it: no schedulers, notifications or workers. */
+async function migrate(): Promise<void> {
+  // Loading the server checks for a session signing key; migrating signs nothing.
+  process.env["COSTKEY_JWT_SECRET"] ||= randomBytes(32).toString("hex");
+  const { initDatabase, shutdownDatabase } = await import("./db.js");
+  const { createApp } = await import("./index.js");
+  await initDatabase();
+  const runtime = createApp({ includeDashboard: false, initialize: false, startSchedulers: false });
+  await runtime.initialize();
+  runtime.stopSchedulers();
+  await shutdownDatabase();
+}
+
+interface Args {
+  options: BackfillOptions;
+  migrate: boolean;
+  checkAgainst?: string;
+}
+
+function parseArgs(argv: string[]): Args {
+  const args: Args = { options: {}, migrate: false };
+  const options = args.options;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === "--project") (options.projects ??= []).push(argv[++index] ?? "");
     else if (arg === "--batch") options.batchSize = Number(argv[++index]);
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--to-postgres") options.direction = "postgres";
+    else if (arg === "--check-against") args.checkAgainst = argv[++index] ?? "";
+    else if (arg === "--migrate") args.migrate = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
   if (options.batchSize !== undefined && !(options.batchSize >= 1)) throw new Error("--batch takes a positive number");
-  return options;
+  if (args.checkAgainst === "") throw new Error("--check-against takes a database URL");
+  return args;
 }
 
 async function main(): Promise<number> {
-  const options = parseArgs(process.argv.slice(2));
+  const args = parseArgs(process.argv.slice(2));
+  const options = args.options;
   const databaseUrl = process.env["DATABASE_URL"];
+  if (args.migrate) {
+    if (!databaseUrl) {
+      console.error("DATABASE_URL is required");
+      return 1;
+    }
+    await migrate();
+    console.log("schema and migrations applied");
+    return 0;
+  }
   const url = process.env["TDB_URL"]?.trim();
   if (!databaseUrl || !url) {
     console.error("DATABASE_URL and TDB_URL are required");
@@ -327,8 +451,20 @@ async function main(): Promise<number> {
        ) AS available`,
     );
     if (!column.rows[0]?.available) {
-      console.error("events.body_store is missing: start a CostKey server with TranscriptDB support once to add it");
+      console.error("events.body_store is missing: run with --migrate, or start a CostKey server with TranscriptDB support once");
       return 1;
+    }
+    if (args.checkAgainst) {
+      const reference = new pg.Pool({ connectionString: args.checkAgainst, max: 2 });
+      try {
+        configureTranscriptStore(store);
+        const result = await checkAgainst(pool, reference, { projects: options.projects, log: (line) => console.log(line) });
+        console.log(`checked ${result.calls} call(s): ${result.fromTranscriptDB} from TranscriptDB and ${result.fromPostgres} from Postgres read back the same; ${result.failed} did not`);
+        for (const failure of result.failures) console.log(`  ${failure.projectId} ${failure.id}: ${failure.reason}`);
+        return result.failed === 0 ? 0 : 2;
+      } finally {
+        await reference.end();
+      }
     }
     const result = await backfillBodies(pool, store, { ...options, log: (line) => console.log(line) });
     if (options.dryRun) return 0;

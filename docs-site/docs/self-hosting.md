@@ -229,6 +229,8 @@ It moves each project's calls in batches. Each call is stored, read back and com
 
 To go back to Postgres, run it with `--to-postgres`, then remove `TDB_URL`.
 
+To try it on a copy first: `--migrate` brings a copy of the database to the current schema without starting a server, and `--check-against URL` checks that every call with bodies in a copy taken before the move reads back the same.
+
 Back up TranscriptDB's `/data` volume along with Postgres.
 
 ## What needs the internet

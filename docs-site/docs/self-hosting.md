@@ -87,6 +87,7 @@ All settings live in `.env` next to `docker-compose.yml`.
 | `COSTKEY_BOARD_SNAPSHOTS` | Optional. A background job keeps the Overview board for the longer time ranges in Postgres, so they open at once. Set to `off` to compute the board on every request instead. |
 | `COSTKEY_MCP_ENABLED` | Optional. The [MCP endpoint](./mcp) for coding agents at `PUBLIC_URL/mcp`. Set `false` to turn it off. Default on. |
 | `COSTKEY_TOKEN_RATE_LIMIT` | Optional. Reads a minute for each coding agent token. Default `300`. |
+| `TDB_URL`, `TDB_TOKEN` | Optional. Store request and response bodies in [TranscriptDB](#store-bodies-in-transcriptdb) instead of Postgres. |
 
 ## Sign-in
 
@@ -205,6 +206,30 @@ Everything lives in the `costkey-postgres` volume. Back it up with:
 ```bash
 docker compose exec postgres pg_dump -U costkey costkey > costkey-backup.sql
 ```
+
+## Store bodies in TranscriptDB
+
+Request and response bodies are most of the database. [TranscriptDB](https://github.com/namanarora00/transcriptdb) stores them in a fraction of the space, because an agent's calls repeat the conversation so far and it keeps each message once. Run it next to CostKey:
+
+```bash
+docker run -d --name transcriptdb --restart unless-stopped -p 8378:8378 \
+  -e TDB_TOKEN="$(openssl rand -hex 32)" -v transcriptdb:/data ghcr.io/namanarora00/transcriptdb
+```
+
+Then set `TDB_URL` (such as `http://transcriptdb:8378`) and `TDB_TOKEN` in `.env` and restart. New calls' bodies go to TranscriptDB; Postgres keeps the rest of each call. If TranscriptDB can't be reached, a call keeps its bodies in Postgres, so ingest never loses one. Body retention and deleting captured content apply to both.
+
+Calls stored before keep their bodies in Postgres. To move them, with the server already running with `TDB_URL`:
+
+```bash
+docker compose exec costkey node packages/server/dist/tdb-backfill.js --dry-run
+docker compose exec costkey node packages/server/dist/tdb-backfill.js
+```
+
+It moves each project's calls in batches. Each call is stored, read back and compared before its Postgres copy is cleared. A call that doesn't match stays in Postgres and is listed at the end. It can be stopped and run again. `--project ID` limits it to one project. Afterwards, `VACUUM FULL events` returns the space to the disk; it locks the table while it runs.
+
+To go back to Postgres, run it with `--to-postgres`, then remove `TDB_URL`.
+
+Back up TranscriptDB's `/data` volume along with Postgres.
 
 ## What needs the internet
 

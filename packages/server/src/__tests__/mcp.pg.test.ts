@@ -304,13 +304,14 @@ test("calls filter by source file: the exact path or its ending, at a path bound
   assert.equal(viewerEvents.body.events.length, 4);
 });
 
-test("MCP: tools list, read-only, and answer through the real endpoint", { skip: !canRun }, async () => {
+test("MCP: tools list, read or write, and answer through the real endpoint", { skip: !canRun }, async () => {
   const { secret } = await mintToken(developer, "developer");
   const client = await mcp(secret);
   try {
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((item) => item.name).sort(), ["cost_breakdown", "find_calls", "find_runs", "get_call", "get_run", "hot_call_sites", "list_projects", "recent_errors"]);
-    assert.ok(tools.every((item) => item.annotations?.readOnlyHint === true && item.description && item.description.length > 40));
+    assert.deepEqual(tools.map((item) => item.name).sort(), ["add_to_dataset", "cost_breakdown", "find_calls", "find_runs", "get_call", "get_run", "hot_call_sites", "list_datasets", "list_projects", "recent_errors"]);
+    assert.ok(tools.every((item) => item.description && item.description.length > 40));
+    assert.ok(tools.every((item) => item.annotations?.readOnlyHint === (item.name !== "add_to_dataset")), "every tool reads, except add_to_dataset");
 
     const projects = await tool(client, "list_projects");
     assert.match(projects.text, /Atlas/);
@@ -384,6 +385,106 @@ test("MCP: tools list, read-only, and answer through the real endpoint", { skip:
   } finally {
     await client.close();
   }
+});
+
+test("MCP: a token with dataset access adds a call, or every call in a run, to a dataset", { skip: !canRun }, async () => {
+  const created = await call(`/api/v1/projects/${projectA}/datasets`, { method: "POST", cookie: session(developer, "developer"), body: { name: "Regressions" } });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const datasetId = created.body.dataset.id as string;
+  const items = `/api/v1/projects/${projectA}/datasets/${datasetId}/items`;
+  const addOk = { eventId: `call_ok_${suffix}`, label: "good" };
+
+  // A read token lists datasets but can't add to them, over REST or MCP.
+  const { secret: readSecret } = await mintToken(developer, "developer");
+  assert.equal((await call(items, { method: "POST", bearer: readSecret, body: addOk })).status, 403);
+  const readClient = await mcp(readSecret);
+  try {
+    const listed = await tool(readClient, "list_datasets");
+    assert.equal(listed.isError, false, listed.text);
+    assert.match(listed.text, new RegExp(`^1 dataset in Atlas:\n1\\. "Regressions" \\(${datasetId}\\) · 0 items`));
+    const refused = await tool(readClient, "add_to_dataset", { dataset: "Regressions", call_id: `call_ok_${suffix}`, label: "good" });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /can't add calls to datasets/);
+  } finally { await readClient.close(); }
+
+  // Only known scopes, and not for a Viewer: datasets hold captured content.
+  assert.equal((await call("/api/v1/agent-tokens", { method: "POST", cookie: session(developer, "developer"), body: { name: "x", scopes: ["admin"] } })).status, 400);
+  assert.equal((await call("/api/v1/agent-tokens", { method: "POST", cookie: session(viewer, "viewer"), body: { name: "x", scopes: ["datasets"] } })).status, 400);
+
+  const { id, secret } = await mintToken(developer, "developer", { scopes: ["datasets"] });
+  assert.deepEqual((await pool.query("SELECT scopes FROM api_tokens WHERE id = $1", [id])).rows[0].scopes, ["read", "datasets"]);
+  // It adds calls and changes nothing else.
+  for (const [method, path] of [
+    ["POST", `/api/v1/projects/${projectA}/datasets`],
+    ["PATCH", `/api/v1/projects/${projectA}/datasets/${datasetId}`],
+    ["DELETE", `/api/v1/projects/${projectA}/datasets/${datasetId}`],
+    ["PATCH", `/api/v1/projects/${projectA}`],
+    ["POST", "/api/v1/agent-tokens"],
+  ] as const) {
+    assert.equal((await call(path, { method, bearer: secret, body: {} })).status, 403, `${method} ${path}`);
+  }
+
+  const client = await mcp(secret);
+  try {
+    const one = await tool(client, "add_to_dataset", { dataset: "regressions", call_id: `call_ok_${suffix}`, label: "good", note: "Clean summary", expected: { summary: ANSWER } });
+    assert.equal(one.isError, false, one.text);
+    assert.match(one.text, new RegExp(`^Added call call_ok_${suffix} to "Regressions" as "good"\\.`));
+    assert.match(one.text, new RegExp(`"Regressions" now has 1 items: .*/datasets/${datasetId}\\?project=${projectA}`));
+    const stored = await pool.query(
+      "SELECT label, note, expected, input, trace_id, created_by FROM dataset_items WHERE dataset_id = $1 AND source_event_id = $2",
+      [datasetId, `call_ok_${suffix}`],
+    );
+    assert.equal(stored.rows[0].label, "good");
+    assert.equal(stored.rows[0].note, "Clean summary");
+    assert.deepEqual(stored.rows[0].expected, { summary: ANSWER });
+    assert.equal(stored.rows[0].input.messages[0].content, SYSTEM, "the prompt is copied into the item");
+    assert.equal(stored.rows[0].trace_id, `run_ok_${suffix}`);
+    assert.equal(stored.rows[0].created_by, developer, "the item is the token owner's");
+
+    const again = await tool(client, "add_to_dataset", { dataset: datasetId, call_id: `call_ok_${suffix}`, label: "great" });
+    assert.equal(again.isError, false, again.text);
+    assert.match(again.text, /already in "Regressions"\. Relabelled it as "great"\./);
+    assert.deepEqual((await pool.query("SELECT expected FROM dataset_items WHERE dataset_id = $1", [datasetId])).rows[0].expected, { summary: ANSWER }, "a relabel keeps expected");
+
+    const run = await tool(client, "add_to_dataset", { dataset: "Regressions", run_id: `run_bad_${suffix}`, label: "rate limited" });
+    assert.equal(run.isError, false, run.text);
+    assert.match(run.text, new RegExp(`^Added 1 call from run run_bad_${suffix} to "Regressions" as "rate limited" \\(1 new\\)\\.`));
+    assert.match(run.text, /"Regressions" now has 2 items/);
+
+    const listed = await tool(client, "list_datasets");
+    assert.match(listed.text, /"Regressions" \(ds_\w+\) · 2 items · labels: great 1, rate limited 1/);
+
+    // Wrong inputs come back as errors the agent can act on.
+    const both = await tool(client, "add_to_dataset", { dataset: "Regressions", call_id: "a", run_id: "b", label: "x" });
+    assert.equal(both.isError, true);
+    assert.match(both.text, /Pass call_id for one call, or run_id/);
+    const unknown = await tool(client, "add_to_dataset", { dataset: "Nope", call_id: `call_ok_${suffix}`, label: "x" });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.text, /No dataset "Nope" in Atlas\. Datasets: "Regressions"/);
+    const missingCall = await tool(client, "add_to_dataset", { dataset: "Regressions", call_id: "no-such-call", label: "x" });
+    assert.equal(missingCall.isError, true);
+    assert.match(missingCall.text, /Not found: Call not found/);
+    const missingRun = await tool(client, "add_to_dataset", { dataset: "Regressions", run_id: "no-such-run", label: "x" });
+    assert.equal(missingRun.isError, true);
+    assert.match(missingRun.text, /No calls in that run/);
+  } finally { await client.close(); }
+
+  // A demotion applies to a dataset token at once.
+  await pool.query("UPDATE users SET role = 'viewer' WHERE id = $1", [developer]);
+  try {
+    assert.equal((await call(items, { method: "POST", bearer: secret, body: addOk })).status, 403);
+  } finally {
+    await pool.query("UPDATE users SET role = 'developer' WHERE id = $1", [developer]);
+  }
+
+  // A token limited to Atlas can't add to a Billing dataset.
+  const billing = await call(`/api/v1/projects/${projectB}/datasets`, { method: "POST", cookie: session(owner, "owner"), body: { name: "Invoices" } });
+  assert.equal(billing.status, 201, JSON.stringify(billing.body));
+  const { secret: atlasOnly } = await mintToken(owner, "owner", { projectIds: [projectA], scopes: ["read", "datasets"] });
+  const crossProject = await call(`/api/v1/projects/${projectB}/datasets/${billing.body.dataset.id}/items`, {
+    method: "POST", bearer: atlasOnly, body: { eventId: `call_billing_${suffix}`, label: "x" },
+  });
+  assert.equal(crossProject.status, 404);
 });
 
 test("MCP: a viewer's token gets the console's redaction, no prompts, responses or code", { skip: !canRun }, async () => {

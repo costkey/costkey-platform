@@ -666,7 +666,7 @@ export async function getAgentTokens(): Promise<AgentTokenList> {
   return { tokens: arrayOrEmpty<AgentToken>(body.tokens), mcpUrl: String(body.mcpUrl ?? ""), mcpEnabled: body.mcpEnabled !== false };
 }
 
-export async function createAgentToken(input: { name: string; projectIds?: string[] | null; expiresAt?: string | null }): Promise<{ token: AgentToken; secret: string; mcpUrl: string }> {
+export async function createAgentToken(input: { name: string; projectIds?: string[] | null; expiresAt?: string | null; scopes?: string[] }): Promise<{ token: AgentToken; secret: string; mcpUrl: string }> {
   return request("/agent-tokens", { method: "POST", body: input });
 }
 

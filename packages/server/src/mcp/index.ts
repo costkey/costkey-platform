@@ -1,7 +1,7 @@
 /**
  * The MCP endpoint: coding agents (Claude Code, Cursor, Codex, VS Code) read
  * a project's calls, runs, errors and costs at POST /mcp with a personal
- * access token. Stateless Streamable HTTP: each request gets its own server
+ * access token, and with the "datasets" scope add calls to datasets. Stateless Streamable HTTP: each request gets its own server
  * and transport, so any instance behind a load balancer can answer.
  */
 import type { Request, Response, Router } from "express";
@@ -48,6 +48,7 @@ export function createMcpRouter(): Router {
       role: normalizeRole(user.role),
       appUrl: publicAppUrl(),
       tokenProjectIds: apiToken.projectIds,
+      scopes: apiToken.scopes,
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {

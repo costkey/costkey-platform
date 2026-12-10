@@ -17,6 +17,8 @@ const MAX_LABEL = 60;
 const MAX_NOTE = 2000;
 const MAX_EXPECTED_BYTES = 16 * 1024;
 const MAX_NAME = 80;
+/** The most calls one request adds from a run. */
+const MAX_RUN_CALLS = 500;
 
 type User = { id: string; orgId: string; role: string };
 
@@ -164,7 +166,7 @@ async function loadDataset(pool: pg.Pool, projectId: string, datasetId: string):
   return result.rows[0] as Record<string, unknown>;
 }
 
-async function bump(pool: pg.Pool, datasetId: string): Promise<void> {
+async function bump(pool: pg.Pool | pg.PoolClient, datasetId: string): Promise<void> {
   await pool.query("UPDATE datasets SET revision = revision + 1, updated_at = NOW() WHERE id = $1", [datasetId]);
 }
 
@@ -266,37 +268,59 @@ export function createDatasetsRouter(pool: pg.Pool): Router {
     res.status(204).end();
   }));
 
-  // Add a call to a dataset, or relabel it when it's already there.
+  // Add a call, or every call in a run, to a dataset. A call that is
+  // already there is relabelled.
   router.post(`${base}/:datasetId/items`, requireAuth, handle(async (req, res) => {
     const { user, projectId } = await contentUser(pool, req);
     const dataset = await loadDataset(pool, projectId, String(req.params.datasetId));
-    const eventId = cleanText(req.body?.eventId, "eventId", 200, true)!;
+    const eventId = cleanText(req.body?.eventId, "eventId", 200, false);
+    const traceId = cleanText(req.body?.traceId, "traceId", 200, false);
+    if (!eventId === !traceId) throw new HttpError(400, "Pass eventId for one call, or traceId for every call in a run");
     const label = cleanText(req.body?.label, "label", MAX_LABEL, true)!;
     const note = cleanText(req.body?.note, "note", MAX_NOTE, false);
     const expected = cleanExpected(req.body?.expected);
-    const event = await pool.query(
+    const events = await pool.query(
       `SELECT id, trace_id, provider, model, request_body, response_body, body_store, frames
-       FROM events WHERE project_id = $1 AND id = $2 AND COALESCE(event_type, 'call') = 'call'`,
-      [projectId, eventId],
+       FROM events WHERE project_id = $1 AND ${eventId ? "id" : "trace_id"} = $2 AND COALESCE(event_type, 'call') = 'call'
+       ORDER BY timestamp ASC, id ASC
+       LIMIT ${MAX_RUN_CALLS + 1}`,
+      [projectId, eventId ?? traceId],
     );
-    const [call] = await hydrateBodies(projectId, event.rows as Array<Record<string, unknown>>);
-    if (!call) throw new HttpError(404, "Call not found");
-    const input = call.request_body == null ? null : JSON.stringify(parseJson(call.request_body));
-    const output = call.response_body == null ? null : JSON.stringify(parseJson(call.response_body));
-    const inserted = await pool.query(
-      `INSERT INTO dataset_items (id, dataset_id, project_id, source_event_id, trace_id, provider, model,
-                                  input, output, frame_sha256, label, expected, note, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12::jsonb, $13, $14)
-       ON CONFLICT (dataset_id, source_event_id) DO UPDATE
-         SET label = EXCLUDED.label, note = EXCLUDED.note,
-             expected = COALESCE(EXCLUDED.expected, dataset_items.expected), updated_at = NOW()
-       RETURNING *, (xmax = 0) AS created`,
-      [id("dsi"), dataset.id, projectId, eventId, call.trace_id ?? null, call.provider ?? null, call.model ?? null,
-        input, output, newestFrame(call.frames), label, expected, note, user.id],
-    );
-    await bump(pool, String(dataset.id));
-    const row = inserted.rows[0] as Record<string, unknown>;
-    res.status(row.created ? 201 : 200).json({ item: itemRow(row) });
+    if (events.rows.length === 0) throw new HttpError(404, eventId ? "Call not found" : "No calls in that run");
+    if (events.rows.length > MAX_RUN_CALLS) throw new HttpError(400, `That run has more than ${MAX_RUN_CALLS} calls. Add them one at a time.`);
+    const calls = await hydrateBodies(projectId, events.rows as Array<Record<string, unknown>>);
+    const rows: Array<Record<string, unknown>> = [];
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      for (const call of calls) {
+        const input = call.request_body == null ? null : JSON.stringify(parseJson(call.request_body));
+        const output = call.response_body == null ? null : JSON.stringify(parseJson(call.response_body));
+        const inserted = await client.query(
+          `INSERT INTO dataset_items (id, dataset_id, project_id, source_event_id, trace_id, provider, model,
+                                      input, output, frame_sha256, label, expected, note, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12::jsonb, $13, $14)
+           ON CONFLICT (dataset_id, source_event_id) DO UPDATE
+             SET label = EXCLUDED.label, note = EXCLUDED.note,
+                 expected = COALESCE(EXCLUDED.expected, dataset_items.expected), updated_at = NOW()
+           RETURNING *, (xmax = 0) AS created`,
+          [id("dsi"), dataset.id, projectId, call.id, call.trace_id ?? null, call.provider ?? null, call.model ?? null,
+            input, output, newestFrame(call.frames), label, expected, note, user.id],
+        );
+        rows.push(inserted.rows[0] as Record<string, unknown>);
+      }
+      await bump(client, String(dataset.id));
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+    const created = rows.filter((row) => row.created).length;
+    const status = created > 0 ? 201 : 200;
+    if (eventId) { res.status(status).json({ item: itemRow(rows[0]!), created: created > 0 }); return; }
+    res.status(status).json({ items: rows.map((row) => itemRow(row)), created, updated: rows.length - created });
   }));
 
   router.patch(`${base}/:datasetId/items/:itemId`, requireAuth, handle(async (req, res) => {

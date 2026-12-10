@@ -175,7 +175,7 @@ The server log says what is missing or wrong, such as an unset `COSTKEY_IAP_AUDI
 
 ## Coding agents
 
-Claude Code, Cursor, Codex and VS Code can read your calls, runs and costs from `PUBLIC_URL/mcp` with a read-only token from **Settings, Coding agents**. The console shows setup with your server's address. The agent connects from where it runs, so the server must be reachable from there. See [Debug with coding agents](./mcp).
+Claude Code, Cursor, Codex and VS Code can read your calls, runs and costs from `PUBLIC_URL/mcp`, and add calls to datasets if you allow it, with a token from **Settings, Coding agents**. The console shows setup with your server's address. The agent connects from where it runs, so the server must be reachable from there. See [Debug with coding agents](./mcp).
 
 ## Put it behind HTTPS
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Download, FlaskConical, Plus, Trash2 } from "lucide-react";
 import { useAuth } from "../contexts/useAuth";
 import { EmptyPanel, LoadingRows, MetricCard, PageHeader, Panel } from "../components/ConsolePrimitives";
@@ -25,9 +25,15 @@ import "./Datasets.css";
 /** Labelled calls kept as cases for evals. */
 export default function Datasets() {
   const { datasetId, executionId } = useParams();
-  const { currentProjectId, projects, user } = useAuth();
+  const { currentProjectId, setCurrentProjectId, projects, user } = useAuth();
   const { currency, fx } = useInsightScope();
-  const projectId = currentProjectId ?? projects[0]?.id ?? null;
+  // Links from elsewhere (such as an MCP answer) name the dataset's project.
+  const [searchParams] = useSearchParams();
+  const requestedProject = projects.find((project) => project.id === searchParams.get("project"));
+  useEffect(() => {
+    if (requestedProject && requestedProject.id !== currentProjectId) setCurrentProjectId(requestedProject.id);
+  }, [requestedProject, currentProjectId, setCurrentProjectId]);
+  const projectId = requestedProject?.id ?? currentProjectId ?? projects[0]?.id ?? null;
   if (!projectId) {
     return <div className="ck-main-inner"><PageHeader title="Datasets" /><Panel><EmptyPanel illustration="first-light" title="Connect a project first" body="Datasets are built from the calls a project records." action={<Link className="ck-button ck-button-primary" to="/onboarding">Connect a project</Link>} /></Panel></div>;
   }

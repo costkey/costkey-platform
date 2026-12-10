@@ -16,7 +16,7 @@ import {
   roleCanManageWorkspace,
 } from "./permissions.js";
 import { appPath, cookiePath, projectDsn, publicAppUrl, secureCookies } from "./public-url.js";
-import { apiTokenFromHeader, apiTokenRouteAllowed, authenticateApiToken, projectIdFromPath } from "./api-tokens.js";
+import { apiTokenFromHeader, apiTokenRouteAllowed, authenticateApiToken, projectIdFromPath, TOKEN_SCOPES } from "./api-tokens.js";
 
 async function sendWelcomeEmail(to: string, name: string, projectId: string): Promise<void> {
   if (!process.env["RESEND_API_KEY"]
@@ -997,11 +997,12 @@ export function authMiddleware(pool?: pg.Pool) {
   const db = pool ? drizzle(authPool) : getDb();
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    // A personal access token is read-only and only ever authenticates the
-    // routes it is allowed to use; a cookie on the same request is ignored.
+    // A personal access token only ever authenticates the routes its scopes
+    // allow; a cookie on the same request is ignored.
     const apiToken = apiTokenFromHeader(req.headers.authorization);
     if (apiToken) {
-      if (!apiTokenRouteAllowed(req.method, req.path)) {
+      // Routes no token can use are refused before the lookup.
+      if (!apiTokenRouteAllowed(req.method, req.path, TOKEN_SCOPES)) {
         res.status(403).json({ error: "This token is read-only. It can read projects and use the MCP endpoint." });
         return;
       }
@@ -1009,6 +1010,10 @@ export function authMiddleware(pool?: pg.Pool) {
         const resolved = await authenticateApiToken(authPool, apiToken);
         if (!resolved) {
           res.status(401).json({ error: "Invalid, expired or revoked token" });
+          return;
+        }
+        if (!apiTokenRouteAllowed(req.method, req.path, resolved.token.scopes)) {
+          res.status(403).json({ error: "This token can't add calls to datasets. Create one that can in Settings, Coding agents." });
           return;
         }
         const projectId = projectIdFromPath(req.path);

@@ -1,7 +1,8 @@
 /**
- * The CostKey MCP tools. Each one reads the same REST routes as the console
+ * The CostKey MCP tools. Each one uses the same REST routes as the console
  * (through RestClient, with the caller's token) and answers in compact text:
  * one item per few lines, with file:line where known and a console link.
+ * All of them read, except add_to_dataset, which needs the "datasets" scope.
  */
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -37,6 +38,8 @@ export interface ToolContext {
   appUrl: string;
   /** The projects the token is limited to, or null. */
   tokenProjectIds: string[] | null;
+  /** The token's scopes: "read", and "datasets" when it may add to datasets. */
+  scopes: string[];
 }
 
 interface Project {
@@ -840,6 +843,90 @@ async function hotCallSitesTool(ctx: ToolContext, args: HotCallSitesArgs): Promi
   return lines.join("\n");
 }
 
+// ── Datasets ─────────────────────────────────────────────────────────────
+
+interface Dataset { id: string; name: string; description?: string | null; itemCount?: number; labels?: Record<string, number>; updatedAt?: string }
+
+async function listDatasets(ctx: ToolContext, project: Project): Promise<Dataset[]> {
+  const body = await ctx.api.get<{ datasets?: Dataset[] }>(`/api/v1/projects/${encodeURIComponent(project.id)}/datasets`);
+  return Array.isArray(body.datasets) ? body.datasets : [];
+}
+
+function datasetLink(ctx: ToolContext, projectId: string, datasetId: string): string {
+  return link(ctx, `/datasets/${encodeURIComponent(datasetId)}`, { project: projectId });
+}
+
+function labelCounts(labels: Record<string, number> | undefined): string | null {
+  const entries = Object.entries(labels ?? {}).sort((a, b) => b[1] - a[1]);
+  return entries.length > 0 ? entries.map(([label, n]) => `${label} ${n}`).join(", ") : null;
+}
+
+async function listDatasetsTool(ctx: ToolContext, args: { project?: string }): Promise<string> {
+  const project = await resolveProject(ctx, args.project);
+  const datasets = await listDatasets(ctx, project);
+  if (datasets.length === 0) return `No datasets in ${project.name} yet. Create one in the console: ${link(ctx, "/datasets", { project: project.id })}`;
+  const lines = [`${datasets.length} dataset${datasets.length === 1 ? "" : "s"} in ${project.name}:`];
+  datasets.forEach((dataset, index) => {
+    const labels = labelCounts(dataset.labels);
+    lines.push(`${index + 1}. "${dataset.name}" (${dataset.id}) · ${count(dataset.itemCount ?? 0)} item${dataset.itemCount === 1 ? "" : "s"}${labels ? ` · labels: ${labels}` : ""} · updated ${ago(dataset.updatedAt)}`);
+    if (str(dataset.description)) lines.push(`   ${trim(String(dataset.description), 200)}`);
+    lines.push(`   ${datasetLink(ctx, project.id, dataset.id)}`);
+  });
+  lines.push("", "add_to_dataset takes a dataset's id or name.");
+  return lines.join("\n");
+}
+
+async function resolveDataset(ctx: ToolContext, project: Project, requested: string): Promise<Dataset> {
+  const wanted = requested.trim();
+  const datasets = await listDatasets(ctx, project);
+  const byId = datasets.find((dataset) => dataset.id === wanted);
+  if (byId) return byId;
+  const byName = datasets.filter((dataset) => dataset.name.toLowerCase() === wanted.toLowerCase());
+  if (byName.length === 1) return byName[0]!;
+  if (datasets.length === 0) throw new ToolInputError(`${project.name} has no datasets yet. Create one in the console first: ${link(ctx, "/datasets", { project: project.id })}`);
+  throw new ToolInputError(`No dataset "${wanted}" in ${project.name}. Datasets: ${datasets.map((dataset) => `"${dataset.name}" (${dataset.id})`).join(", ")}.`);
+}
+
+interface AddToDatasetArgs { project?: string; dataset: string; call_id?: string; run_id?: string; label: string; note?: string; expected?: unknown }
+
+interface AddedItem { sourceEventId: string; hasInput?: boolean }
+
+async function addToDatasetTool(ctx: ToolContext, args: AddToDatasetArgs): Promise<string> {
+  if (!ctx.scopes.includes("datasets")) {
+    throw new ToolInputError("This token can't add calls to datasets. Create a token with \"Add calls to datasets\" ticked in Settings, Coding agents, and connect with it.");
+  }
+  const callId = args.call_id?.trim();
+  const runId = args.run_id?.trim();
+  if (!callId === !runId) throw new ToolInputError("Pass call_id for one call, or run_id for every call in a run, not both.");
+  const project = await resolveProject(ctx, args.project);
+  const dataset = await resolveDataset(ctx, project, args.dataset);
+  const body: Record<string, unknown> = { label: args.label, note: args.note, expected: args.expected };
+  if (callId) body["eventId"] = callId;
+  else body["traceId"] = runId;
+  const path = `/api/v1/projects/${encodeURIComponent(project.id)}/datasets/${encodeURIComponent(dataset.id)}/items`;
+  // One call: { item, created: boolean }. A run: { items, created, updated }.
+  const result = await ctx.api.post<{ item?: AddedItem; items?: AddedItem[]; created?: boolean | number }>(path, body);
+  const items = result.items ?? (result.item ? [result.item] : []);
+  const created = typeof result.created === "number" ? result.created : result.created ? 1 : 0;
+  const relabelled = items.length - created;
+  const as = `as "${args.label}"`;
+  const lines: string[] = [];
+  if (callId) {
+    lines.push(created ? `Added call ${callId} to "${dataset.name}" ${as}.` : `Call ${callId} was already in "${dataset.name}". Relabelled it ${as}.`);
+  } else {
+    const parts = [created > 0 && `${created} new`, relabelled > 0 && `${relabelled} already there, relabelled`].filter(Boolean).join(", ");
+    lines.push(`Added ${items.length} call${items.length === 1 ? "" : "s"} from run ${runId} to "${dataset.name}" ${as} (${parts}).`);
+  }
+  const noInput = items.filter((item) => item.hasInput === false).length;
+  if (noInput > 0) {
+    lines.push(callId
+      ? "Its prompt wasn't captured, so the item has no input."
+      : `${noInput} of ${items.length} calls had no captured prompt, so those items have no input.`);
+  }
+  lines.push(`"${dataset.name}" now has ${count((dataset.itemCount ?? 0) + created)} items: ${datasetLink(ctx, project.id, dataset.id)}`);
+  return lines.join("\n");
+}
+
 // ── Registration ─────────────────────────────────────────────────────────
 
 function wrap<A>(ctx: ToolContext, run: (ctx: ToolContext, args: A) => Promise<string>) {
@@ -864,7 +951,7 @@ function wrap<A>(ctx: ToolContext, run: (ctx: ToolContext, args: A) => Promise<s
 
 export const SERVER_INSTRUCTIONS = `CostKey records every LLM call an app makes: model, tokens, cost, latency, status, the code that made it (file:line with source), and, where the project captures them, the prompt and response. Calls group into runs (traces): one execution of an agent or job, with its steps and tools.
 
-To debug: recent_errors for what is failing; find_calls to list calls from a file, function, feature or model in a time window (status="failed" for failures); get_call for one call's prompt, response, stack and cost breakdown; find_runs and get_run to see a run as a tree with the first failure marked. For cost: cost_breakdown (group_by release to compare releases) and hot_call_sites.
+To debug: recent_errors for what is failing; find_calls to list calls from a file, function, feature or model in a time window (status="failed" for failures); get_call for one call's prompt, response, stack and cost breakdown; find_runs and get_run to see a run as a tree with the first failure marked. For cost: cost_breakdown (group_by release to compare releases) and hot_call_sites. To keep cases for evals: list_datasets, then add_to_dataset with a call id or a run id.
 
 Every tool takes an optional project (name or id). Ids in one tool's output (call ids, run ids) are the inputs to the others. Each item has a console link to show the user.`;
 
@@ -985,4 +1072,26 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
     },
     annotations: { title: "Hot call sites", ...READ_ONLY },
   }, wrap(ctx, hotCallSitesTool));
+
+  server.registerTool("list_datasets", {
+    title: "List datasets",
+    description: "The project's datasets (labelled calls kept as cases for evals), with each one's id, item count, labels and console link. Use it to find the dataset for add_to_dataset.",
+    inputSchema: { project: projectInput },
+    annotations: { title: "List datasets", ...READ_ONLY },
+  }, wrap(ctx, listDatasetsTool));
+
+  server.registerTool("add_to_dataset", {
+    title: "Add to a dataset",
+    description: "Add one call, or every call in a run, to a dataset with a label such as \"good\" or \"wrong tool\". Each item keeps the call's prompt, response and screenshot for evals. A call already in the dataset gets the new label and note. Needs a token made with \"Add calls to datasets\". Takes a call id or run id from find_calls, get_run or recent_errors.",
+    inputSchema: {
+      project: projectInput,
+      dataset: z.string().describe("Dataset id or name; list_datasets shows them."),
+      call_id: z.string().optional().describe("Add this call. Pass call_id or run_id."),
+      run_id: z.string().optional().describe("Add every call in this run (at most 500)."),
+      label: z.string().min(1).max(60).describe('Label for the items, e.g. "good", "bad", "wrong click".'),
+      note: z.string().max(2000).optional().describe("Why, in a sentence. Replaces the note on a call already in the dataset."),
+      expected: z.unknown().optional().describe('What the model should have returned, as JSON, e.g. {"action": "left_click"} or a string. Kept with each item for evals.'),
+    },
+    annotations: { title: "Add to a dataset", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, wrap(ctx, addToDatasetTool));
 }

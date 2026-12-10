@@ -17,6 +17,7 @@ export class ApiError extends Error {
 
 export interface RestClient {
   get<T = Record<string, unknown>>(path: string, query?: Record<string, QueryValue>): Promise<T>;
+  post<T = Record<string, unknown>>(path: string, body: unknown): Promise<T>;
 }
 
 /**
@@ -42,22 +43,28 @@ export function queryString(query: Record<string, QueryValue> = {}): string {
 
 export function createRestClient(origin: string, token: string, timeoutMs = 20_000): RestClient {
   const base = `${origin}${basePath()}`;
+  async function send<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await response.text();
+    let parsed: unknown = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
+    if (!response.ok) {
+      const message = parsed && typeof parsed === "object" && typeof (parsed as { error?: unknown }).error === "string"
+        ? (parsed as { error: string }).error
+        : `Request failed (${response.status})`;
+      throw new ApiError(response.status, message);
+    }
+    return parsed as T;
+  }
   return {
-    async get<T>(path: string, query?: Record<string, QueryValue>): Promise<T> {
-      const response = await fetch(`${base}${path}${queryString(query)}`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const text = await response.text();
-      let body: unknown = null;
-      try { body = text ? JSON.parse(text) : null; } catch { body = text; }
-      if (!response.ok) {
-        const message = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string"
-          ? (body as { error: string }).error
-          : `Request failed (${response.status})`;
-        throw new ApiError(response.status, message);
-      }
-      return body as T;
-    },
+    get: <T>(path: string, query?: Record<string, QueryValue>) => send<T>("GET", `${path}${queryString(query)}`),
+    post: <T>(path: string, body: unknown) => send<T>("POST", path, body),
   };
 }

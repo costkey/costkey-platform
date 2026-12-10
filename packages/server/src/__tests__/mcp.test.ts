@@ -47,6 +47,27 @@ test("a token may only read projects and use the MCP endpoint", () => {
   assert.equal(projectIdFromPath("/api/v1/projects"), null);
 });
 
+test("a token with the datasets scope may also add calls to a dataset, and nothing else", () => {
+  const items = "/api/v1/projects/p1/datasets/ds_1/items";
+  assert.equal(apiTokenRouteAllowed("POST", items), false);
+  assert.equal(apiTokenRouteAllowed("POST", items, ["read"]), false);
+  assert.equal(apiTokenRouteAllowed("POST", items, ["read", "datasets"]), true);
+  assert.equal(apiTokenRouteAllowed("POST", `${items}/`, ["read", "datasets"]), true);
+  for (const [method, path] of [
+    ["POST", "/api/v1/projects/p1/datasets"],
+    ["PATCH", "/api/v1/projects/p1/datasets/ds_1"],
+    ["DELETE", "/api/v1/projects/p1/datasets/ds_1"],
+    ["POST", `${items}/dsi_1`],
+    ["PATCH", `${items}/dsi_1`],
+    ["DELETE", `${items}/dsi_1`],
+    ["POST", "/api/v1/projects/p1/datasets/ds_1/items/../../../rotate-key"],
+    ["POST", "/api/v1/projects/p1/rotate-key"],
+    ["POST", "/api/v1/agent-tokens"],
+  ] as const) {
+    assert.equal(apiTokenRouteAllowed(method, path, ["read", "datasets"]), false, `${method} ${path}`);
+  }
+});
+
 test("ingest keys and DSNs never reach a token", () => {
   assert.deepEqual(
     stripIngestSecrets({ projects: [{ id: "p", authKey: "ck_x", dsn: "https://ck_x@h/p", nested: { auth_key: "k", name: "n" } }] }),

@@ -176,6 +176,8 @@
 .settings-form-field input, .settings-form-field select, .settings-form-field textarea { min-height: 40px; border-color: var(--ck-border-strong); border-radius: 10px; font-size: 14px; padding: 8px 12px; }
 .settings-form-field input:focus, .settings-form-field select:focus, .settings-form-field textarea:focus { border-color: var(--ck-focus); box-shadow: 0 0 0 3px var(--ck-mist); }
 .settings-form-field textarea { min-height: 96px; }
+.settings-form-field .settings-checkbox { display: inline-flex; align-items: center; gap: 8px; }
+.settings-form-field .settings-checkbox input { width: auto; min-height: 0; padding: 0; margin: 0; }
 .settings-definition-row dt, .settings-definition-row dd { font-size: 14px; }
 .settings-definition-row dt { color: var(--ck-slate); }
 .settings-footnote { font-size: 13px; color: var(--ck-slate); }

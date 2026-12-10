@@ -64,6 +64,7 @@ test("labelled datasets: add calls, relabel, export, permissions and content del
       // Adding a call copies its input, output and newest screenshot.
       const added = await call("POST", `/datasets/${datasetId}/items`, { eventId, label: "Bad", note: "Clicked the banner" });
       assert.equal(added.status, 201, added.text);
+      assert.equal(added.json.created, true);
       assert.equal(added.json.item.frameSha256, sha);
       assert.equal(added.json.item.hasInput, true);
       const stored = await pool.query("SELECT input, output FROM dataset_items WHERE id = $1", [added.json.item.id]);
@@ -72,6 +73,7 @@ test("labelled datasets: add calls, relabel, export, permissions and content del
       // Adding it again relabels it.
       const relabelled = await call("POST", `/datasets/${datasetId}/items`, { eventId, label: "Good", expected: { action: "left_click", x: 400, y: 300 } });
       assert.equal(relabelled.status, 200);
+      assert.equal(relabelled.json.created, false);
       assert.equal(relabelled.json.item.label, "Good");
       assert.equal((await call("POST", `/datasets/${datasetId}/items`, { eventId: "missing", label: "Good" })).status, 404);
       assert.equal((await call("POST", `/datasets/${datasetId}/items`, { eventId, label: "x".repeat(61) })).status, 400);
@@ -87,6 +89,16 @@ test("labelled datasets: add calls, relabel, export, permissions and content del
       assert.equal(detail.json.items[0].input, undefined, "the detail list leaves content out");
       const memberships = await call("GET", `/dataset-items?eventId=${eventId}`);
       assert.deepEqual(memberships.json.items.map((item: { datasetName: string; label: string }) => [item.datasetName, item.label]), [["checkout clicks", "Good"]]);
+
+      // A run adds each of its calls; one already there is relabelled.
+      const byRun = await call("POST", `/datasets/${datasetId}/items`, { traceId: `tr_${suffix}`, label: "Good" });
+      assert.equal(byRun.status, 200, byRun.text);
+      assert.deepEqual([byRun.json.items.length, byRun.json.created, byRun.json.updated], [1, 0, 1]);
+      assert.equal(byRun.json.items[0].sourceEventId, eventId);
+      assert.deepEqual(byRun.json.items[0].expected, { action: "left_click", x: 400, y: 300 }, "expected is kept when not given");
+      assert.equal((await call("POST", `/datasets/${datasetId}/items`, { traceId: "missing", label: "Good" })).status, 404);
+      assert.equal((await call("POST", `/datasets/${datasetId}/items`, { eventId, traceId: `tr_${suffix}`, label: "Good" })).status, 400);
+      assert.equal((await call("POST", `/datasets/${datasetId}/items`, { label: "Good" })).status, 400);
 
       const patched = await call("PATCH", `/datasets/${datasetId}/items/${added.json.item.id}`, { note: "Should have clicked Continue" });
       assert.equal(patched.json.item.note, "Should have clicked Continue");

@@ -1,21 +1,25 @@
 /**
  * Personal access tokens for coding agents.
  *
- * A token (`ck_pat_...`) is read-only: it may read a project's data through
- * the same routes the console uses, and call the MCP endpoint, and nothing
- * else. It acts as its owner, never above the owner's current role, and can
- * be limited to some projects. Only a hash is stored. Tokens are created and
- * revoked from a console session; a token can't mint another token.
+ * A token (`ck_pat_...`) reads: it may read a project's data through the
+ * same routes the console uses, and call the MCP endpoint, and nothing else.
+ * A token made with the "datasets" scope may also add calls to datasets. It
+ * acts as its owner, never above the owner's current role, and can be limited
+ * to some projects. Only a hash is stored. Tokens are created and revoked from
+ * a console session; a token can't mint another token.
  */
 import type { NextFunction, Request, Response, Router } from "express";
 import { Router as createRouter } from "express";
 import type pg from "pg";
 import { createHash, randomBytes } from "node:crypto";
-import { normalizeRole } from "./permissions.js";
+import { normalizeRole, roleCanReadContent } from "./permissions.js";
 import { publicAppUrl } from "./public-url.js";
 import { rateLimit } from "./middleware.js";
 
 export const API_TOKEN_PREFIX = "ck_pat_";
+
+/** "read" is every token's; "datasets" lets it add calls to datasets. */
+export const TOKEN_SCOPES = ["read", "datasets"] as const;
 
 /** What authMiddleware attaches to a request made with a token. */
 export interface ApiTokenContext {
@@ -57,12 +61,16 @@ export function apiTokenFromHeader(header: string | undefined): string | null {
   return header!.replace(/^Bearer\s+/, "").trim();
 }
 
+const DATASET_ITEMS_PATH = /^\/api\/v1\/projects\/[^/]+\/datasets\/[^/]+\/items\/?$/;
+
 /**
- * The only routes a token may use: reading projects, and the MCP endpoint.
+ * The only routes a token may use: reading projects, the MCP endpoint, and
+ * with the "datasets" scope, adding calls to a dataset.
  * `path` is relative to the app (below any base path).
  */
-export function apiTokenRouteAllowed(method: string, path: string): boolean {
+export function apiTokenRouteAllowed(method: string, path: string, scopes: readonly string[] = ["read"]): boolean {
   if (path === "/mcp" || path === "/mcp/") return true;
+  if (method === "POST" && scopes.includes("datasets") && DATASET_ITEMS_PATH.test(path)) return true;
   if (method !== "GET" && method !== "HEAD") return false;
   return path === "/api/v1/projects" || path === "/api/v1/projects/" || path.startsWith("/api/v1/projects/");
 }
@@ -126,7 +134,7 @@ function apiTokenOf(req: Request): ApiTokenContext | undefined {
 
 const SECRET_KEYS = new Set(["auth_key", "authKey", "dsn"]);
 
-/** A read-only token never receives a project's ingest key or DSN. */
+/** A token never receives a project's ingest key or DSN. */
 export function stripIngestSecrets(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripIngestSecrets);
   if (!value || typeof value !== "object" || value instanceof Date) return value;
@@ -248,6 +256,19 @@ export function createApiTokensRouter(pool: pg.Pool): Router {
       }
       expiresAt = date.toISOString();
     }
+    let scopes: string[] = ["read"];
+    if (body["scopes"] !== undefined && body["scopes"] !== null) {
+      const requested = body["scopes"];
+      if (!Array.isArray(requested) || requested.some((scope) => !(TOKEN_SCOPES as readonly unknown[]).includes(scope))) {
+        res.status(400).json({ error: `scopes must be a list of: ${TOKEN_SCOPES.join(", ")}` });
+        return;
+      }
+      scopes = TOKEN_SCOPES.filter((scope) => scope === "read" || requested.includes(scope));
+    }
+    if (scopes.includes("datasets") && !roleCanReadContent(user.role)) {
+      res.status(400).json({ error: "Datasets hold captured content, which Viewers can't open" });
+      return;
+    }
     try {
       if (projectIds) {
         // Only projects this person can open now.
@@ -277,9 +298,9 @@ export function createApiTokensRouter(pool: pg.Pool): Router {
       const id = `pat_${randomBytes(12).toString("hex")}`;
       const result = await pool.query(
         `INSERT INTO api_tokens (id, user_id, org_id, name, token_hash, token_hint, scopes, project_ids, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, ARRAY['read']::text[], $7, $8)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::text[], $8, $9)
          RETURNING id, name, token_hint, scopes, project_ids, created_at, last_used_at, expires_at, revoked_at`,
-        [id, user.id, user.orgId, name, hashApiToken(token), token.slice(-4), projectIds, expiresAt],
+        [id, user.id, user.orgId, name, hashApiToken(token), token.slice(-4), scopes, projectIds, expiresAt],
       );
       res.status(201).json({
         token: serializeToken(result.rows[0] as Record<string, unknown>),

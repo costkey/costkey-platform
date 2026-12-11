@@ -2,7 +2,7 @@
 import type { ExtractCall, ServerExtractor } from "../types.js";
 import { arrayLength, asObject, count, isCut, nonEmpty, num, str, strLength } from "../skeleton.js";
 import { type NormalizedUsage, unitUsage } from "../usage.js";
-import { headerCount, hostIn, lastSegment, succeeded } from "./common.js";
+import { headerCount, hostIn, isApiHost, lastSegment, succeeded } from "./common.js";
 
 // ── ElevenLabs ──
 
@@ -37,13 +37,13 @@ function transcriptSeconds(body: unknown): number | null {
 }
 
 /**
- * ElevenLabs (*.elevenlabs.io). Text-to-speech bills characters: the
+ * ElevenLabs (api.*.elevenlabs.io; not its website). Text-to-speech bills characters: the
  * `character-cost` response header when present, else the request text's
  * length. Speech-to-text bills audio seconds.
  */
 export const elevenlabsExtractor: ServerExtractor = {
   provider: "elevenlabs",
-  match: (url) => url.hostname.endsWith(".elevenlabs.io"),
+  match: (url) => isApiHost(url, "elevenlabs.io"),
   extractUsage(body, call) {
     if (!succeeded(call)) return null;
     const path = call.url.pathname;
@@ -77,10 +77,10 @@ export const elevenlabsExtractor: ServerExtractor = {
 
 // ── Rumik ──
 
-/** Rumik Silk (*.rumik.ai): bills characters of the request text. */
+/** Rumik Silk (silk-api.rumik.ai; not its website): bills characters of the request text. */
 export const rumikExtractor: ServerExtractor = {
   provider: "rumik",
-  match: (url) => url.hostname === "rumik.ai" || url.hostname.endsWith(".rumik.ai"),
+  match: (url) => isApiHost(url, "rumik.ai"),
   extractUsage(_body, call) {
     if (!succeeded(call)) return null;
     const request = asObject(call.requestBody);

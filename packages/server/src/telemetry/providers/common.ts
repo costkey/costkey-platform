@@ -61,6 +61,19 @@ export function lastSegment(url: URL): string {
   return segments[segments.length - 1] ?? "";
 }
 
+/**
+ * A provider's API host under `domain`: its first label is `api` or ends in
+ * `-api` (api.elevenlabs.io, api.eu.residency.elevenlabs.io, silk-api.rumik.ai).
+ * The provider's website (rumik.ai, www.elevenlabs.io) is not: an app may fetch
+ * a page or a logo from it, which is not a model call.
+ */
+export function isApiHost(url: URL, domain: string): boolean {
+  const host = url.hostname;
+  if (!host.endsWith(`.${domain}`)) return false;
+  const firstLabel = host.split(".")[0] ?? "";
+  return firstLabel === "api" || firstLabel.endsWith("-api");
+}
+
 export function hostIn(...hosts: string[]): (url: URL) => boolean {
   const set = new Set(hosts);
   return (url) => set.has(url.hostname);

@@ -227,7 +227,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   openai: "OpenAI", anthropic: "Anthropic", google: "Google", gemini: "Google", vertex: "Vertex AI", openrouter: "OpenRouter",
   azure: "Azure OpenAI", bedrock: "AWS Bedrock", mistral: "Mistral", cohere: "Cohere", groq: "Groq", deepseek: "DeepSeek",
   xai: "xAI", together: "Together AI", fireworks: "Fireworks", perplexity: "Perplexity", cerebras: "Cerebras", ai21: "AI21",
-  upstage: "Upstage", sarvam: "Sarvam", typesafe: "Typesafe", deepinfra: "DeepInfra", nvidia: "NVIDIA", sambanova: "SambaNova",
+  upstage: "Upstage", sarvam: "Sarvam", typesafe: "TypeSafe", deepinfra: "DeepInfra", nvidia: "NVIDIA", sambanova: "SambaNova",
   novita: "Novita", hyperbolic: "Hyperbolic", nebius: "Nebius", alibaba: "Alibaba Cloud", qwen: "Qwen", moonshot: "Moonshot",
   zai: "Z.ai", minimax: "MiniMax", huggingface: "Hugging Face", baseten: "Baseten", lambda: "Lambda", featherless: "Featherless",
   friendli: "Friendli", cloudflare: "Cloudflare", vercel: "Vercel", ollama: "Ollama", livekit: "LiveKit", deepgram: "Deepgram",

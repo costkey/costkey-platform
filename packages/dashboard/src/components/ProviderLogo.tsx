@@ -3,11 +3,11 @@ import { providerName } from "./consoleFormatters";
 
 /** Providers with a logo in /public/providers, by the id the SDKs record. */
 const LOGOS = new Set([
-  "ai21", "alibaba", "anthropic", "assemblyai", "azure", "baseten", "bedrock", "cerebras", "cloudflare", "cohere",
-  "deepgram", "deepinfra", "deepseek", "elevenlabs", "exa", "featherless", "firecrawl", "fireworks", "friendli",
-  "google", "groq", "huggingface", "hyperbolic", "jina", "lambda", "livekit", "minimax", "mistral", "moonshot",
-  "nebius", "novita", "nvidia", "ollama", "openai", "openrouter", "perplexity", "qwen", "sambanova", "tavily",
-  "together", "upstage", "vercel", "vertex", "voyage", "xai", "zai",
+  "ai21", "alibaba", "anthropic", "assemblyai", "azure", "baseten", "bedrock", "cartesia", "cerebras", "cloudflare",
+  "cohere", "deepgram", "deepinfra", "deepseek", "elevenlabs", "exa", "featherless", "firecrawl", "fireworks",
+  "friendli", "google", "groq", "huggingface", "hyperbolic", "jina", "lambda", "livekit", "minimax", "mistral",
+  "moonshot", "nebius", "novita", "nvidia", "ollama", "openai", "openrouter", "perplexity", "qwen", "sambanova",
+  "sarvam", "tavily", "together", "typesafe", "upstage", "vercel", "vertex", "voyage", "xai", "zai",
 ]);
 
 const ALIASES: Record<string, string> = { gemini: "google", "google-vertex": "vertex", vertexai: "vertex", "azure-openai": "azure", "aws-bedrock": "bedrock", dashscope: "alibaba", "x-ai": "xai", grok: "xai" };

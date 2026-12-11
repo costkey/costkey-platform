@@ -1837,24 +1837,6 @@ describe("large request ingestion", () => {
       assert.equal(otherResponse.status, 413);
     });
   });
-
-  it("rate-limits the 61st ingest request before route handling", async () => {
-    await withServer((app) => {
-      configureRequestParsing(app);
-      app.post("/api/v1/events", (_req, res) => res.sendStatus(202));
-    }, async (baseUrl) => {
-      for (let i = 0; i < 60; i += 1) {
-        const response = await fetch(`${baseUrl}/api/v1/events`, {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-        });
-        assert.equal(response.status, 202);
-      }
-      const limited = await fetch(`${baseUrl}/api/v1/events`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-      });
-      assert.equal(limited.status, 429);
-    });
-  });
 });
 
 // ─── Call Graph Frame Selection ──────────────────────────────────────

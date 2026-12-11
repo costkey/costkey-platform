@@ -23,7 +23,7 @@ import { backfillCosts } from "./pricing.js";
 import { initPriceCatalog, refreshPriceCatalogIfChanged } from "./price-catalog/sync.js";
 import { createSourcemapsRouter } from "./sourcemaps.js";
 import { initSourceMaps } from "./sourcemap-resolver.js";
-import { configureRequestParsing, requestParseErrorHandler } from "./request-parsing.js";
+import { configureRequestParsing, ingestRateLimit, requestParseErrorHandler } from "./request-parsing.js";
 import { ensurePlatformSchema } from "./platform-storage.js";
 import { ensurePolicySchema } from "./policy-storage.js";
 import { createPlatformRouter } from "./platform.js";
@@ -231,7 +231,7 @@ export function createApp(options: AppOptions = {}): Express & AppRuntime {
   }));
   app.use("/api/v1/events", rateLimit({
     windowMs: 60 * 1000,
-    max: 1000,
+    max: ingestRateLimit(),
     keyFn: (req) => req.headers.authorization?.slice(7) ?? req.ip ?? "unknown",
   }));
   app.use("/api/v1/events", privacyIngestGuard(pool));

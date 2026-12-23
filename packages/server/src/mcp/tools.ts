@@ -887,7 +887,8 @@ async function resolveDataset(ctx: ToolContext, project: Project, requested: str
   throw new ToolInputError(`No dataset "${wanted}" in ${project.name}. Datasets: ${datasets.map((dataset) => `"${dataset.name}" (${dataset.id})`).join(", ")}.`);
 }
 
-interface AddToDatasetArgs { project?: string; dataset: string; call_id?: string; run_id?: string; label: string; note?: string; expected?: unknown }
+interface WrittenCase { input: unknown; expected?: unknown; label?: string; note?: string }
+interface AddToDatasetArgs { project?: string; dataset: string; call_id?: string; run_id?: string; cases?: WrittenCase[]; label?: string; note?: string; expected?: unknown }
 
 interface AddedItem { sourceEventId: string; hasInput?: boolean }
 
@@ -897,13 +898,24 @@ async function addToDatasetTool(ctx: ToolContext, args: AddToDatasetArgs): Promi
   }
   const callId = args.call_id?.trim();
   const runId = args.run_id?.trim();
-  if (!callId === !runId) throw new ToolInputError("Pass call_id for one call, or run_id for every call in a run, not both.");
+  if ([callId, runId, args.cases?.length].filter(Boolean).length !== 1) throw new ToolInputError("Pass call_id for one call, or run_id for every call in a run, or cases for written ones: only one of them.");
+  if (!args.cases?.length && !args.label) throw new ToolInputError('Calls need a label, such as "good" or "wrong tool".');
   const project = await resolveProject(ctx, args.project);
   const dataset = await resolveDataset(ctx, project, args.dataset);
+  const path = `/api/v1/projects/${encodeURIComponent(project.id)}/datasets/${encodeURIComponent(dataset.id)}/items`;
+  if (args.cases?.length) {
+    const cases = args.cases.map((entry) => ({ ...entry, label: entry.label ?? args.label, note: entry.note ?? args.note }));
+    const saved = await ctx.api.post<{ created?: number; updated?: number }>(path, { cases });
+    const created = Number(saved.created ?? 0);
+    const updated = Number(saved.updated ?? 0);
+    return [
+      `Added ${created} case${created === 1 ? "" : "s"} to "${dataset.name}"${updated > 0 ? `, and updated ${updated} already there` : ""}.`,
+      `"${dataset.name}" now has ${count((dataset.itemCount ?? 0) + created)} items: ${datasetLink(ctx, project.id, dataset.id)}`,
+    ].join("\n");
+  }
   const body: Record<string, unknown> = { label: args.label, note: args.note, expected: args.expected };
   if (callId) body["eventId"] = callId;
   else body["traceId"] = runId;
-  const path = `/api/v1/projects/${encodeURIComponent(project.id)}/datasets/${encodeURIComponent(dataset.id)}/items`;
   // One call: { item, created: boolean }. A run: { items, created, updated }.
   const result = await ctx.api.post<{ item?: AddedItem; items?: AddedItem[]; created?: boolean | number }>(path, body);
   const items = result.items ?? (result.item ? [result.item] : []);
@@ -1082,13 +1094,19 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
 
   server.registerTool("add_to_dataset", {
     title: "Add to a dataset",
-    description: "Add one call, or every call in a run, to a dataset with a label such as \"good\" or \"wrong tool\". Each item keeps the call's prompt, response and screenshot for evals. A call already in the dataset gets the new label and note. Needs a token made with \"Add calls to datasets\". Takes a call id or run id from find_calls, get_run or recent_errors.",
+    description: "Add to a dataset: written cases (an input and the answer you expect), or one call or every call in a run with a label such as \"good\" or \"wrong tool\". Each call keeps the call's prompt, response and screenshot for evals. A call already in the dataset gets the new label and note. Needs a token made with \"Add calls to datasets\". Takes a call id or run id from find_calls, get_run or recent_errors.",
     inputSchema: {
       project: projectInput,
       dataset: z.string().describe("Dataset id or name; list_datasets shows them."),
       call_id: z.string().optional().describe("Add this call. Pass call_id or run_id."),
       run_id: z.string().optional().describe("Add every call in this run (at most 500)."),
-      label: z.string().min(1).max(60).describe('Label for the items, e.g. "good", "bad", "wrong click".'),
+      cases: z.array(z.object({
+        input: z.unknown().describe("What to give the agent or workflow: a question as a string, or JSON."),
+        expected: z.unknown().optional().describe("The answer to expect: text, or JSON fields the output must have."),
+        label: z.string().min(1).max(60).optional(),
+        note: z.string().max(2000).optional(),
+      })).min(1).max(500).optional().describe("Add these written cases. A case whose input is already there is updated."),
+      label: z.string().min(1).max(60).optional().describe('Needed for calls. Label for the items, e.g. "good", "bad", "wrong click".'),
       note: z.string().max(2000).optional().describe("Why, in a sentence. Replaces the note on a call already in the dataset."),
       expected: z.unknown().optional().describe('What the model should have returned, as JSON, e.g. {"action": "left_click"} or a string. Kept with each item for evals.'),
     },

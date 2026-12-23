@@ -3,7 +3,8 @@
  *
  * A token (`ck_pat_...`) reads: it may read a project's data through the
  * same routes the console uses, and call the MCP endpoint, and nothing else.
- * A token made with the "datasets" scope may also add calls to datasets. It
+ * A token made with the "datasets" scope may also add cases to datasets, and
+ * one with "evals" may run evals the console asks for and send their results. It
  * acts as its owner, never above the owner's current role, and can be limited
  * to some projects. Only a hash is stored. Tokens are created and revoked from
  * a console session; a token can't mint another token.
@@ -18,8 +19,8 @@ import { rateLimit } from "./middleware.js";
 
 export const API_TOKEN_PREFIX = "ck_pat_";
 
-/** "read" is every token's; "datasets" lets it add calls to datasets. */
-export const TOKEN_SCOPES = ["read", "datasets"] as const;
+/** "read" is every token's; "datasets" lets it add to datasets, "evals" lets it run evals. */
+export const TOKEN_SCOPES = ["read", "datasets", "evals"] as const;
 
 /** What authMiddleware attaches to a request made with a token. */
 export interface ApiTokenContext {
@@ -61,16 +62,26 @@ export function apiTokenFromHeader(header: string | undefined): string | null {
   return header!.replace(/^Bearer\s+/, "").trim();
 }
 
+/** Why a token was refused a route that another scope allows. */
+export function missingScopeMessage(path: string): string {
+  return EVAL_RUNNER_PATH.test(path)
+    ? "This token can't run evals. Create one that can from a dataset's Run eval panel, or in Settings, Coding agents."
+    : "This token can't add calls to datasets. Create one that can in Settings, Coding agents.";
+}
+
 const DATASET_ITEMS_PATH = /^\/api\/v1\/projects\/[^/]+\/datasets\/[^/]+\/items\/?$/;
+/** What a process running evals sends: that it's there, how a run is going, and the answers. */
+const EVAL_RUNNER_PATH = /^\/api\/v1\/projects\/[^/]+\/(eval-runner\/poll|eval-jobs\/[^/]+\/update|datasets\/[^/]+\/evals\/[^/]+\/results)\/?$/;
 
 /**
  * The only routes a token may use: reading projects, the MCP endpoint, and
- * with the "datasets" scope, adding calls to a dataset.
+ * with the "datasets" scope, adding to a dataset, and with "evals", running evals.
  * `path` is relative to the app (below any base path).
  */
 export function apiTokenRouteAllowed(method: string, path: string, scopes: readonly string[] = ["read"]): boolean {
   if (path === "/mcp" || path === "/mcp/") return true;
   if (method === "POST" && scopes.includes("datasets") && DATASET_ITEMS_PATH.test(path)) return true;
+  if (method === "POST" && scopes.includes("evals") && EVAL_RUNNER_PATH.test(path)) return true;
   if (method !== "GET" && method !== "HEAD") return false;
   return path === "/api/v1/projects" || path === "/api/v1/projects/" || path.startsWith("/api/v1/projects/");
 }
@@ -265,7 +276,7 @@ export function createApiTokensRouter(pool: pg.Pool): Router {
       }
       scopes = TOKEN_SCOPES.filter((scope) => scope === "read" || requested.includes(scope));
     }
-    if (scopes.includes("datasets") && !roleCanReadContent(user.role)) {
+    if (scopes.length > 1 && !roleCanReadContent(user.role)) {
       res.status(400).json({ error: "Datasets hold captured content, which Viewers can't open" });
       return;
     }

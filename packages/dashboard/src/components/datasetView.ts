@@ -71,3 +71,8 @@ export function shareTone(share: number | null): "good" | "warn" | "critical" | 
   if (share >= 0.5) return "warn";
   return "critical";
 }
+
+/** A case read as question and answer, rather than as a screenshot with a click on it. */
+export function isTextCase(item: { written?: boolean; frameSha256: string | null; inputText: string | null }): boolean {
+  return item.written === true || (!item.frameSha256 && Boolean(item.inputText));
+}

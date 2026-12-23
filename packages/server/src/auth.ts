@@ -16,7 +16,7 @@ import {
   roleCanManageWorkspace,
 } from "./permissions.js";
 import { appPath, cookiePath, projectDsn, publicAppUrl, secureCookies } from "./public-url.js";
-import { apiTokenFromHeader, apiTokenRouteAllowed, authenticateApiToken, projectIdFromPath, TOKEN_SCOPES } from "./api-tokens.js";
+import { apiTokenFromHeader, apiTokenRouteAllowed, authenticateApiToken, projectIdFromPath, TOKEN_SCOPES, missingScopeMessage } from "./api-tokens.js";
 
 async function sendWelcomeEmail(to: string, name: string, projectId: string): Promise<void> {
   if (!process.env["RESEND_API_KEY"]
@@ -1013,7 +1013,7 @@ export function authMiddleware(pool?: pg.Pool) {
           return;
         }
         if (!apiTokenRouteAllowed(req.method, req.path, resolved.token.scopes)) {
-          res.status(403).json({ error: "This token can't add calls to datasets. Create one that can in Settings, Coding agents." });
+          res.status(403).json({ error: missingScopeMessage(req.path) });
           return;
         }
         const projectId = projectIdFromPath(req.path);

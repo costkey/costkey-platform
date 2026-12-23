@@ -3,6 +3,7 @@ import { ensureDailyAggregateSchema, withMigrationLock } from "./db.js";
 import { ensureFramesSchema } from "./frames.js";
 import { ensureReplaySchema } from "./replay.js";
 import { ensureDatasetsSchema } from "./datasets.js";
+import { ensureEvalRunnerSchema } from "./eval-runner.js";
 import { ensureDashboardsSchema } from "./dashboards.js";
 
 /**
@@ -594,6 +595,7 @@ export async function ensurePlatformSchema(pool: pg.Pool): Promise<void> {
   await ensureReplaySchema(client);
   // Labelled datasets (after frames: items point at screenshots).
   await ensureDatasetsSchema(client);
+  await ensureEvalRunnerSchema(client);
   await ensureDashboardsSchema(client);
   });
 }

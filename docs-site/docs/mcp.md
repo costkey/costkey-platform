@@ -22,7 +22,7 @@ Open **Settings, Coding agents** in the console.
 1. Name the token, such as "Claude Code on my laptop".
 2. Optional: pick the projects it may read. With none picked, it reads every project you can.
 3. Pick when it expires: 30 days, 90 days, a year, or never.
-4. Optional: tick **Add calls to datasets** to let the agent label calls and runs as cases for [evals](#datasets). Viewers can't.
+4. Optional: tick **Add calls to datasets** to let the agent write cases for [evals](./evals), and label calls and runs as cases. Viewers can't. Leave **Run evals** off: it is for [your own code](./evals#connect-your-code), not a coding agent.
 5. Click **Create token** and copy it. It starts with `ck_pat_` and is shown once.
 
 The console then shows the setup for each agent below with your server's address filled in.
@@ -117,7 +117,7 @@ Every tool takes an optional `project`, by name or id. Leave it out when the tok
 | `cost_breakdown` | Spend by feature, function, model, provider, release or customer, against the period just before. | "Did release 1.4.2 make it more expensive?" "Which feature costs the most this week?" |
 | `hot_call_sites` | The lines of code that make LLM calls, by total cost, latency or call count. | "Where in the code do we spend the most on LLM calls?" |
 | `list_datasets` | The project's datasets, with their item counts and labels. | "Which datasets do we have?" |
-| `add_to_dataset` | Adds one call, or every call in a run, to a dataset with a label. Needs a token with **Add calls to datasets**. | "Add run tr_5bn… to regressions as `wrong tool`." |
+| `add_to_dataset` | Adds one call, every call in a run, or cases the agent writes, to a dataset. Needs a token with **Add calls to datasets**. | "Add run tr_5bn… to regressions as `wrong tool`." "Write 20 cases from our refund policy into support questions." |
 
 File filters take the path from your repository, such as `src/agents/summarize.ts` or `summarize.py`. CostKey matches the path it recorded, or its ending.
 
@@ -129,9 +129,11 @@ Prompts and responses are trimmed to fit: the system prompt and the last message
 
 A call that is already in the dataset gets the new label and note, and keeps its `expected` unless you pass a new one. Create datasets in the console, under **Datasets**.
 
+To add written cases, the agent passes `cases` instead: a list of up to 500, each with an `input` and, optionally, `expected`, `label` and `note`. A case with the same input as one already there updates it. Read what the agent wrote before you rely on it: an eval is only as good as its expected answers. See [Datasets and evals](./evals).
+
 ## Security
 
-- **Read only by default.** A token can read projects and use the MCP endpoint. A token made with **Add calls to datasets** can also add calls to datasets. Every other request is refused, including any change to settings, budgets, projects or datasets themselves. A token can't create other tokens.
+- **Read only by default.** A token can read projects and use the MCP endpoint. A token made with **Add calls to datasets** can also add calls and written cases to datasets. One made with **Run evals** can also take the evals people start and send the answers back; it can't start one. Every other request is refused, including any change to settings, budgets, projects or datasets themselves. A token can't create other tokens.
 - **Your access, no more.** A token reads as you, at your current role. If your role changes or you leave the workspace, your tokens follow at once. A Viewer's token gets the same redaction as the console: no prompts, responses or code. A project with code and content access turned off hides them from every token.
 - **Limited to projects.** Pick projects when you create a token to keep it to those.
 - **Revocable.** Revoke a token in Settings, Coding agents. It stops working on the next request. Tokens can also expire.

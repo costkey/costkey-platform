@@ -1,6 +1,6 @@
 /* Datasets and evals: labelled calls, eval runs and their cases. */
 .ck-ds-page > .ck-metric-grid { margin-bottom: 16px; }
-.ck-ds-page > .ck-panel + .ck-panel { margin-top: 16px; }
+.ck-ds-page > .ck-panel + .ck-panel, .ck-ds-page > .ck-panel + .ck-metric-grid { margin-top: 16px; }
 .ck-ds-muted { color: var(--ck-slate); font-size: 12px; font-weight: 400; }
 .ck-ds-clamp { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 1; -webkit-box-orient: vertical; max-width: 420px; }
 .ck-ds-error { margin: 8px 0 0; color: var(--ck-critical); font-size: 13px; }
@@ -100,7 +100,7 @@
 
 /* First-run steps under the empty state */
 .ck-ds-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0; padding: 0 28px 28px; list-style: none; counter-reset: ck-ds-step; }
-.ck-ds-steps li { display: grid; gap: 4px; padding: 14px 16px; border: 1px solid var(--ck-rule); border-radius: 12px; background: var(--ck-canvas); counter-increment: ck-ds-step; }
+.ck-ds-steps li { display: grid; align-content: start; gap: 4px; padding: 14px 16px; border: 1px solid var(--ck-rule); border-radius: 12px; background: var(--ck-canvas); counter-increment: ck-ds-step; }
 .ck-ds-steps li::before { content: counter(ck-ds-step); display: grid; place-items: center; width: 22px; height: 22px; margin-bottom: 4px; border-radius: 50%; background: var(--ck-ink); color: #fff; font-size: 12px; font-weight: 600; }
 .ck-ds-steps b { color: var(--ck-ink); font-size: 14px; font-weight: 600; }
 .ck-ds-steps span { color: var(--ck-slate); font-size: 13px; line-height: 1.5; }
@@ -127,7 +127,69 @@
 .ck-eval-who { color: var(--ck-slate); font-size: 12px; line-height: 20px; }
 .ck-ds-card.is-critical { border-color: color-mix(in srgb, var(--ck-critical) 30%, var(--ck-border)); }
 
+.ck-eval-pad { margin: 0; padding: 0 20px 16px; }
+.ck-eval-link { padding: 0; border: 0; background: none; font: inherit; font-size: 13px; cursor: pointer; }
+.ck-eval-code { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.ck-eval-code-tabs { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.ck-eval-steps li > span { min-width: 0; }
+.ck-eval-steps .ck-eval-snippet { margin-top: 8px; }
+.ck-eval-steps .ck-eval-snippet pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ck-eval-token { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; }
+.ck-eval-steps em.ck-ds-error { display: block; font-style: normal; }
+.ck-eval-steps li.is-waiting::before { content: ""; width: 10px; height: 10px; margin: 6px; background: var(--ck-chart); animation: ck-eval-wait 1.6s ease-in-out infinite; }
+@keyframes ck-eval-wait { 50% { opacity: 0.25; } }
+.ck-eval-connected { display: flex; flex-basis: 100%; align-items: center; gap: 7px; margin: 0; color: var(--ck-slate); font-size: 13px; }
+.ck-eval-connected i { width: 8px; height: 8px; border-radius: 50%; background: var(--ck-good); }
+
+/* Evals started from here: progress, then how the last one ended */
+.ck-eval-jobs { display: grid; gap: 8px; margin-bottom: 16px; }
+.ck-eval-job { display: flex; align-items: center; gap: 14px; padding: 10px 12px 10px 16px; border: 1px solid var(--ck-border); border-radius: 12px; background: var(--ck-raised); color: var(--ck-ink); font-size: 14px; }
+.ck-eval-job > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ck-eval-job b { font-weight: 600; }
+.ck-eval-job progress { flex: 0 1 200px; height: 6px; overflow: hidden; border: 0; border-radius: 3px; background: var(--ck-soft); appearance: none; }
+.ck-eval-job progress::-webkit-progress-bar { background: var(--ck-soft); }
+.ck-eval-job progress::-webkit-progress-value { background: var(--ck-chart); transition: width var(--ck-motion) var(--ck-ease); }
+.ck-eval-job progress::-moz-progress-bar { background: var(--ck-chart); }
+.ck-eval-job.is-completed { border-color: color-mix(in srgb, var(--ck-good) 35%, var(--ck-border)); }
+.ck-eval-job.is-failed { border-color: color-mix(in srgb, var(--ck-critical) 35%, var(--ck-border)); }
+
+/* Cases as text: an input and its expected answer */
+.ck-case-list { margin: 0; padding: 0; list-style: none; }
+.ck-case { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 150px; gap: 6px 24px; padding: 14px 20px; border-top: 1px solid var(--ck-rule); }
+.ck-case.is-editing { display: block; background: var(--ck-canvas); }
+.ck-case.is-result { grid-template-columns: 150px repeat(3, minmax(0, 1fr)); }
+.ck-case-head { display: block; margin-bottom: 3px; color: var(--ck-slate); font-size: 12px; }
+.ck-case-text { max-height: 220px; margin: 0; overflow: auto; color: var(--ck-ink); font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ck-case-text.ck-ds-muted { color: var(--ck-slate); font-size: 13px; }
+.ck-case-text.ck-ds-error { color: var(--ck-critical); }
+.ck-case-col > .ck-ds-note { margin-top: 6px; }
+.ck-case-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; font-size: 12px; }
+.ck-case-side .ck-ds-pill { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.ck-case-actions { display: inline-flex; align-items: center; }
+.ck-case-verdict { display: grid; align-content: start; justify-items: start; gap: 6px; }
+.ck-case-foot { display: flex; flex-wrap: wrap; grid-column: 2 / -1; align-items: center; gap: 14px; }
+
+/* Writing and importing cases */
+.ck-case-form { display: grid; gap: 14px; padding: 0 20px 20px; }
+.ck-case-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 16px; }
+.ck-case-fields label, .ck-case-import { display: grid; align-content: start; gap: 5px; color: var(--ck-slate); font-size: 12px; font-weight: 500; }
+.ck-case-fields label em { color: var(--ck-muted); font-style: normal; font-weight: 400; }
+.ck-case-fields .is-label { grid-column: 1; }
+.ck-case-fields textarea, .ck-case-fields input, .ck-case-import textarea, .ck-ds-form select { width: 100%; min-height: 38px; padding: 8px 11px; border: 1px solid var(--ck-border); border-radius: var(--ck-control-radius); background: var(--ck-raised); color: var(--ck-ink); font: inherit; font-size: 14px; font-weight: 400; line-height: 1.5; resize: vertical; }
+.ck-case-import textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.ck-case-fields textarea:focus, .ck-case-fields input:focus, .ck-case-import textarea:focus, .ck-ds-form select:focus { outline: none; border-color: var(--ck-focus); box-shadow: 0 0 0 3px rgba(49, 95, 156, 0.15); }
+.ck-case-form-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ck-case.is-editing .ck-case-form-foot { margin-top: 12px; }
+.ck-case-form-foot .ck-ds-error { margin: 0; }
+.ck-case-file { position: relative; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ck-case-file input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.ck-case-file:focus-within { box-shadow: 0 0 0 3px rgba(49, 95, 156, 0.25); }
+
 @media (max-width: 900px) {
+  .ck-case, .ck-case.is-result, .ck-case-fields { grid-template-columns: minmax(0, 1fr); }
+  .ck-case-side { flex-flow: row wrap; align-items: center; }
+  .ck-case-foot { grid-column: 1; }
+  .ck-eval-job { flex-wrap: wrap; }
   .ck-ds-steps, .ck-eval-layout { grid-template-columns: minmax(0, 1fr); }
   .ck-ds-grid { grid-template-columns: minmax(0, 1fr); padding: 4px 16px 16px; }
   .ck-ds-name-cell { min-width: 180px; }
@@ -137,4 +199,8 @@
 /* Phones: the console makes the first tile full width; with four tiles, so is the last, so none is left on its own. */
 @media (max-width: 767px) {
   .ck-ds-page .ck-metric-grid-4 > .ck-metric-card:last-child { grid-column: 1 / -1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ck-eval-steps li.is-waiting::before { animation: none; }
 }

@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Download, FlaskConical, Plus, Trash2 } from "lucide-react";
 import { useAuth } from "../contexts/useAuth";
 import { EmptyPanel, LoadingRows, MetricCard, PageHeader, Panel } from "../components/ConsolePrimitives";
 import { formatReportedAmount, type ReportingFx } from "../components/consoleFormatters";
-import { EvalRunDetail, EvalRunsPanel, LabelPill, PassBar, RunEvalPanel, Screenshot } from "../components/DatasetEvals";
+import { EvalRunDetail, EvalRunsPanel, LabelPill, PassBar, Screenshot } from "../components/DatasetEvals";
+import { AddCasesPanel, CaseRow } from "../components/DatasetCases";
+import { EvalJobs, RunEvalPanel } from "../components/RunEval";
+import { useEvalJobs } from "../components/useEvalJobs";
 import { useEvalRuns } from "../components/useEvalRuns";
-import { configurationPairs, costChange, labelEntries, labelTone, passShare, percent, shareTone, timeAgo } from "../components/datasetView";
+import { configurationPairs, costChange, isTextCase, labelEntries, labelTone, passShare, percent, shareTone, timeAgo } from "../components/datasetView";
 import { actionFrom, actionTitle } from "../components/replayModel";
 import { useInsightScope } from "./useInsightScope";
 import {
@@ -22,7 +25,7 @@ import {
 } from "../datasetsApi";
 import "./Datasets.css";
 
-/** Labelled calls kept as cases for evals. */
+/** Cases for evals: written by people, or labelled calls from runs. */
 export default function Datasets() {
   const { datasetId, executionId } = useParams();
   const { currentProjectId, setCurrentProjectId, projects, user } = useAuth();
@@ -35,7 +38,7 @@ export default function Datasets() {
   }, [requestedProject, currentProjectId, setCurrentProjectId]);
   const projectId = requestedProject?.id ?? currentProjectId ?? projects[0]?.id ?? null;
   if (!projectId) {
-    return <div className="ck-main-inner"><PageHeader title="Datasets" /><Panel><EmptyPanel illustration="first-light" title="Connect a project first" body="Datasets are built from the calls a project records." action={<Link className="ck-button ck-button-primary" to="/onboarding">Connect a project</Link>} /></Panel></div>;
+    return <div className="ck-main-inner"><PageHeader title="Datasets" /><Panel><EmptyPanel illustration="first-light" title="Connect a project first" body="Datasets belong to a project, next to its runs." action={<Link className="ck-button ck-button-primary" to="/onboarding">Connect a project</Link>} /></Panel></div>;
   }
   if (user?.role === "viewer") {
     return <div className="ck-main-inner"><PageHeader title="Datasets" /><Panel><EmptyPanel title="Datasets hold captured prompts and screenshots" body="Viewers can't open them. Ask an admin for Developer access." /></Panel></div>;
@@ -44,7 +47,7 @@ export default function Datasets() {
   return datasetId ? <DatasetDetail projectId={projectId} datasetId={datasetId} currency={currency} fx={fx} /> : <DatasetList projectId={projectId} />;
 }
 
-/** A stacked bar of how a dataset's calls are labelled. */
+/** A stacked bar of how a dataset's cases are labelled. */
 function LabelBar({ labels }: { labels: Record<string, number> }) {
   const entries = labelEntries(labels);
   const total = entries.reduce((sum, entry) => sum + entry.count, 0);
@@ -79,10 +82,10 @@ function NewDatasetForm({ projectId, onCancel }: { projectId: string; onCancel: 
       setSaving(false);
     }
   }
-  return <Panel title="New dataset" subtitle="Add calls to it from any run: open a call or a replay step and choose Add to dataset.">
+  return <Panel title="New dataset" subtitle="Then write or import its cases, or add calls to it from any run.">
     <form className="ck-ds-form" onSubmit={(event) => void submit(event)}>
-      <label><span>Name</span><input autoFocus value={name} maxLength={80} placeholder="Checkout clicks" onChange={(event) => setName(event.target.value)} /></label>
-      <label className="is-wide"><span>Description <em>optional</em></span><input value={description} maxLength={300} placeholder="What these calls test" onChange={(event) => setDescription(event.target.value)} /></label>
+      <label><span>Name</span><input autoFocus value={name} maxLength={80} placeholder="Support questions" onChange={(event) => setName(event.target.value)} /></label>
+      <label className="is-wide"><span>Description <em>optional</em></span><input value={description} maxLength={300} placeholder="What these cases check" onChange={(event) => setDescription(event.target.value)} /></label>
       <div className="ck-ds-form-actions">
         <button className="ck-button ck-button-primary" type="submit" disabled={!name.trim() || saving}>{saving ? "Creating…" : "Create dataset"}</button>
         <button className="ck-button ck-button-quiet" type="button" onClick={onCancel}>Cancel</button>
@@ -93,18 +96,18 @@ function NewDatasetForm({ projectId, onCancel }: { projectId: string; onCancel: 
 }
 
 /** What a dataset is for, in three steps: shown until the first one exists. */
-function DatasetsIntro() {
+function DatasetsIntro({ onCreate }: { onCreate: () => void }) {
   return <Panel>
     <EmptyPanel
       illustration="room-to-explore"
       title="Build your first dataset"
-      body="Label the calls your agent got right or wrong, then replay them against another model or prompt to see whether it does better and what it costs."
-      action={<Link className="ck-button ck-button-primary" to="/traces">Open runs</Link>}
+      body="Keep the questions your agent must get right with the answers you expect, then check every change to its prompt, model or code against them."
+      action={<button className="ck-button ck-button-primary" type="button" onClick={onCreate}>New dataset</button>}
     />
     <ol className="ck-ds-steps">
-      <li><b>Label calls</b><span>In any run, pick a call or a replay step and choose <em>Add to dataset</em>. Mark it Good or Bad.</span></li>
-      <li><b>Run an eval</b><span>Replay every call with another model or prompt, in your own environment and with your own keys.</span></li>
-      <li><b>Compare</b><span>See the pass rate and the cost next to the original calls, case by case.</span></li>
+      <li><b>Add cases</b><span>Write an input and its expected answer, import a CSV, or pick real calls from a run with <em>Add to dataset</em>.</span></li>
+      <li><b>Connect your agent</b><span>A few lines in your own code let you run it from here. It stays in your environment, with your keys.</span></li>
+      <li><b>Run and compare</b><span>See the pass rate, the cost and every answer next to the one you expected.</span></li>
     </ol>
   </Panel>;
 }
@@ -142,26 +145,26 @@ function DatasetList({ projectId }: { projectId: string }) {
   return <div className="ck-main-inner ck-ds-page">
     <PageHeader
       title="Datasets"
-      description="Calls you labelled from runs. Replay them against another model or prompt and compare the pass rate and cost."
+      description="Inputs with the answers you expect. Run your agent or workflow on them and see what passes."
       actions={!creating && <button className="ck-button ck-button-primary" type="button" onClick={() => setCreating(true)}><Plus size={14} aria-hidden="true" /> New dataset</button>}
     />
     {creating && <NewDatasetForm projectId={projectId} onCancel={() => setCreating(false)} />}
     {datasets === null
-      ? <><div className="ck-metric-grid ck-metric-grid-4">{["Datasets", "Labelled calls", "Eval runs", "Latest pass rate"].map((label) => <MetricCard key={label} label={label} value="" loading />)}</div><Panel><LoadingRows count={3} columns={5} /></Panel></>
+      ? <><div className="ck-metric-grid ck-metric-grid-4">{["Datasets", "Cases", "Eval runs", "Latest pass rate"].map((label) => <MetricCard key={label} label={label} value="" loading />)}</div><Panel><LoadingRows count={3} columns={5} /></Panel></>
       : state.error
         ? <Panel><EmptyPanel title="Datasets couldn't be loaded" body={state.error} /></Panel>
         : datasets.length === 0
-          ? (!creating && <DatasetsIntro />)
+          ? (!creating && <DatasetsIntro onCreate={() => setCreating(true)} />)
           : <>
             <div className="ck-metric-grid ck-metric-grid-4">
               <MetricCard icon="flask" label="Datasets" value={datasets.length.toLocaleString()} detail={`Updated ${timeAgo(datasets[0]!.updatedAt)}`} />
-              <MetricCard icon="check" label="Labelled calls" value={totals.calls.toLocaleString()} detail={goodBad || undefined} />
+              <MetricCard icon="check" label="Cases" value={totals.calls.toLocaleString()} detail={goodBad || undefined} />
               <MetricCard icon="activity" label="Eval runs" value={totals.evalRuns.toLocaleString()} detail={totals.latest?.lastEval?.startedAt ? `Last one ${timeAgo(totals.latest.lastEval.startedAt)}` : "None yet"} />
               <MetricCard icon="quality" label="Latest pass rate" value={percent(latestShare)} tone={shareTone(latestShare)} detail={totals.latest ? totals.latest.name : undefined} />
             </div>
-            <Panel title="All datasets" subtitle="Select one to see its calls and run an eval.">
+            <Panel title="All datasets" subtitle="Select one to see its cases and run an eval.">
               <div className="ck-table-wrap"><table className="ck-table ck-ds-table">
-                <thead><tr><th>Dataset</th><th className="numeric">Calls</th><th>Labels</th><th>Last eval</th><th className="numeric">Updated</th></tr></thead>
+                <thead><tr><th>Dataset</th><th className="numeric">Cases</th><th>Labels</th><th>Last eval</th><th className="numeric">Updated</th></tr></thead>
                 <tbody>{datasets.map((dataset) => {
                   const last = dataset.lastEval;
                   const share = last ? passShare(last.passed, last.failed) : null;
@@ -225,7 +228,7 @@ function ItemCard({ projectId, item, onRelabel, onRemove }: { projectId: string;
       {!item.hasInput && <p className="ck-ds-warn">The prompt wasn't captured, so an eval can't replay this call.</p>}
       <div className="ck-ds-card-meta">
         <span title={item.model ?? undefined}>{item.model ?? "Unknown model"}</span>
-        {item.traceId && <Link className="ck-inline-link" to={`/traces/${encodeURIComponent(item.traceId)}?call=${encodeURIComponent(item.sourceEventId)}`}>Open call</Link>}
+        {item.traceId && item.sourceEventId && <Link className="ck-inline-link" to={`/traces/${encodeURIComponent(item.traceId)}?call=${encodeURIComponent(item.sourceEventId)}`}>Open call</Link>}
       </div>
     </div>
   </article>;
@@ -233,7 +236,7 @@ function ItemCard({ projectId, item, onRelabel, onRemove }: { projectId: string;
 
 function DatasetDetail({ projectId, datasetId, currency, fx }: { projectId: string; datasetId: string; currency: string; fx?: ReportingFx | null }) {
   const navigate = useNavigate();
-  const [showEval, setShowEval] = useState(false);
+  const [open, setOpen] = useState<"eval" | "cases" | null>(null);
   const [filter, setFilter] = useState<string>("all");
   const [state, setState] = useState<{ dataset: Dataset | null; items: DatasetItem[]; error: string | null; loading: boolean }>({ dataset: null, items: [], error: null, loading: true });
   const runs = useEvalRuns(projectId, datasetId);
@@ -241,6 +244,14 @@ function DatasetDetail({ projectId, datasetId, currency, fx }: { projectId: stri
     .then((result) => setState({ dataset: result.dataset, items: result.items, error: null, loading: false }))
     .catch((reason: unknown) => setState({ dataset: null, items: [], error: reason instanceof Error ? reason.message : "The dataset couldn't be loaded", loading: false })), [projectId, datasetId]);
   useEffect(() => { void load(); }, [load]);
+  const { reload: reloadRuns } = runs;
+  // Scores and costs arrive a moment after the last answer.
+  const later = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(later.current), []);
+  const evals = useEvalJobs(projectId, datasetId, useCallback(() => {
+    reloadRuns();
+    later.current = window.setTimeout(reloadRuns, 4000);
+  }, [reloadRuns]));
 
   async function relabel(item: DatasetItem, label: string): Promise<void> {
     if (!label.trim() || label === item.label) return;
@@ -254,7 +265,7 @@ function DatasetDetail({ projectId, datasetId, currency, fx }: { projectId: stri
     await load();
   }
   async function removeDataset(): Promise<void> {
-    if (!state.dataset || !window.confirm(`Delete "${state.dataset.name}" and its ${state.dataset.itemCount} labelled calls? Eval runs stay in Traces. This can't be undone.`)) return;
+    if (!state.dataset || !window.confirm(`Delete "${state.dataset.name}" and its ${state.dataset.itemCount} cases? Eval runs stay in Traces. This can't be undone.`)) return;
     await deleteDataset(projectId, datasetId);
     navigate("/datasets");
   }
@@ -266,6 +277,8 @@ function DatasetDetail({ projectId, datasetId, currency, fx }: { projectId: stri
     return labelEntries(counts);
   }, [state.items]);
   const shown = filter === "all" ? state.items : state.items.filter((item) => item.label === filter);
+  const textCases = shown.filter(isTextCase);
+  const screenCases = shown.filter((item) => !isTextCase(item));
   const latest = runs.runs?.[0] ?? null;
   const latestShare = latest ? passShare(latest.passed, latest.failed) : null;
   const change = latest ? costChange(latest.cost, latest.originalCost) : null;
@@ -281,30 +294,36 @@ function DatasetDetail({ projectId, datasetId, currency, fx }: { projectId: stri
       title={dataset?.name ?? "Dataset"}
       description={dataset?.description ?? undefined}
       actions={dataset && <>
-        <button className="ck-button ck-button-primary" type="button" aria-expanded={showEval} onClick={() => setShowEval((value) => !value)}><FlaskConical size={14} aria-hidden="true" /> Run eval</button>
+        <button className="ck-button ck-button-primary" type="button" aria-expanded={open === "eval"} onClick={() => setOpen((value) => (value === "eval" ? null : "eval"))}><FlaskConical size={14} aria-hidden="true" /> Run eval</button>
+        <button className="ck-button ck-button-secondary" type="button" aria-expanded={open === "cases"} onClick={() => setOpen((value) => (value === "cases" ? null : "cases"))}><Plus size={14} aria-hidden="true" /> Add cases</button>
         <a className="ck-button ck-button-secondary" href={datasetExportUrl(projectId, datasetId)} download><Download size={14} aria-hidden="true" /> Export</a>
         <button className="ck-button ck-button-quiet ck-ds-danger" type="button" onClick={() => void removeDataset()}><Trash2 size={14} aria-hidden="true" /> Delete</button>
       </>}
     />
-    {showEval && dataset && <RunEvalPanel datasetName={dataset.name} onClose={() => setShowEval(false)} />}
+    <EvalJobs projectId={projectId} datasetId={datasetId} jobs={evals.jobs} onChanged={evals.refresh} />
+    {open === "eval" && dataset && <RunEvalPanel projectId={projectId} datasetId={datasetId} datasetName={dataset.name} caseCount={dataset.itemCount} onStarted={evals.refresh} onClose={() => setOpen(null)} />}
+    {open === "cases" && dataset && <AddCasesPanel projectId={projectId} datasetId={datasetId} onAdded={() => void load()} onClose={() => setOpen(null)} />}
     <div className="ck-metric-grid ck-metric-grid-4">
-      <MetricCard icon="flask" label="Labelled calls" value={dataset ? dataset.itemCount.toLocaleString() : ""} loading={state.loading} detail={labelCounts.slice(0, 3).map((entry) => `${entry.count} ${entry.label.toLowerCase()}`).join(" · ") || undefined} />
+      <MetricCard icon="flask" label="Cases" value={dataset ? dataset.itemCount.toLocaleString() : ""} loading={state.loading} detail={labelCounts.slice(0, 3).map((entry) => `${entry.count} ${entry.label.toLowerCase()}`).join(" · ") || undefined} />
       <MetricCard icon="activity" label="Eval runs" value={runs.runs ? runs.runs.length.toLocaleString() : ""} loading={runs.runs === null} detail={latest?.startedAt ? `Last one ${timeAgo(latest.startedAt)}` : "None yet"} />
       <MetricCard icon="quality" label="Latest pass rate" value={percent(latestShare)} tone={shareTone(latestShare)} loading={runs.runs === null} detail={latest ? [`${latest.passed} of ${latest.passed + latest.failed} passed`, latestModel].filter(Boolean).join(" · ") : undefined} />
-      <MetricCard icon="cost" label="Latest eval cost" value={money(latest?.cost)} loading={runs.runs === null} detail={latest ? <>{change && <span className={`ck-ds-change is-${change.tone}`}>{change.text}</span>} than the original {money(latest.originalCost)}</> : undefined} />
+      <MetricCard icon="cost" label="Latest eval cost" value={money(latest?.cost)} loading={runs.runs === null} detail={!latest ? undefined : change ? <><span className={`ck-ds-change is-${change.tone}`}>{change.text}</span> than the original {money(latest.originalCost)}</> : latest.cases > 0 && latest.cost != null ? `${money(latest.cost / latest.cases)} a case` : undefined} />
     </div>
     <Panel
-      title="Labelled calls"
-      subtitle="When you run an eval, each one is replayed with its prompt and screenshot."
+      title="Cases"
+      subtitle="An eval runs each one through your agent or workflow and checks the answer."
       actions={labelCounts.length > 1 && <div className="ck-ds-filter" role="group" aria-label="Show">
         <button type="button" aria-pressed={filter === "all"} className={filter === "all" ? "is-on" : ""} onClick={() => setFilter("all")}>All <span>{state.items.length}</span></button>
         {labelCounts.map((entry) => <button key={entry.label} type="button" aria-pressed={filter === entry.label} className={filter === entry.label ? "is-on" : ""} onClick={() => setFilter(entry.label)}>{entry.label} <span>{entry.count}</span></button>)}
       </div>}
     >
       {state.loading ? <LoadingRows count={3} columns={4} />
-        : state.items.length === 0 ? <EmptyPanel title="No calls in this dataset yet" body="Open a run, pick a call or a replay step and choose Add to dataset." action={<Link className="ck-button ck-button-secondary" to="/traces">Open runs</Link>} />
-          : <div className="ck-ds-grid">{shown.map((item) => <ItemCard key={item.id} projectId={projectId} item={item} onRelabel={(label) => void relabel(item, label)} onRemove={() => void remove(item)} />)}</div>}
+        : state.items.length === 0 ? <EmptyPanel title="No cases yet" body="Write an input and the answer you expect, import a file, or open a run and choose Add to dataset on a call." action={open !== "cases" && <button className="ck-button ck-button-secondary" type="button" onClick={() => setOpen("cases")}>Add cases</button>} />
+          : <>
+            {textCases.length > 0 && <ul className="ck-case-list">{textCases.map((item) => <CaseRow key={item.id} projectId={projectId} datasetId={datasetId} item={item} onChanged={() => void load()} onRemove={() => void remove(item)} />)}</ul>}
+            {screenCases.length > 0 && <div className="ck-ds-grid">{screenCases.map((item) => <ItemCard key={item.id} projectId={projectId} item={item} onRelabel={(label) => void relabel(item, label)} onRemove={() => void remove(item)} />)}</div>}
+          </>}
     </Panel>
-    {dataset && <EvalRunsPanel datasetId={datasetId} runs={runs.runs} error={runs.error} currency={currency} fx={fx} onRunEval={() => setShowEval(true)} />}
+    {dataset && <EvalRunsPanel datasetId={datasetId} runs={runs.runs} error={runs.error} currency={currency} fx={fx} onRunEval={() => setOpen("eval")} />}
   </div>;
 }

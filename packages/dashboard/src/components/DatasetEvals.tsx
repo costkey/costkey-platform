@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, Check, Copy, FlaskConical, ImageOff, X } from "lucide-react";
+import { ArrowLeft, FlaskConical, ImageOff } from "lucide-react";
 import { frameUrl } from "../api";
 import { getEvalRun, type EvalCase, type EvalRun } from "../datasetsApi";
 import { EmptyPanel, LoadingRows, MetricCard, PageHeader, Panel, StatusPill } from "./ConsolePrimitives";
 import { formatDateTime, formatReportedAmount, type ReportingFx } from "./consoleFormatters";
 import { configurationPairs, costChange, labelTone, passShare, percent, shareTone, timeAgo } from "./datasetView";
+import { answerText, fieldText } from "./caseImport";
 import { actionFrom, actionTitle } from "./replayModel";
 import "../pages/Datasets.css";
 
@@ -47,59 +48,13 @@ export function Screenshot({ projectId, sha256, markers = [], className = "" }: 
   </div>;
 }
 
-/** The snippet behind "Run eval": evals run in your environment, with your keys. */
-function evalSnippet(datasetName: string): string {
-  return `import Anthropic from "@anthropic-ai/sdk";
-import { CostKey } from "costkey";
-
-CostKey.init({ dsn: process.env.COSTKEY_DSN });
-const anthropic = new Anthropic();
-
-// Reads the dataset with COSTKEY_API_TOKEN (a read-only personal access token).
-const summary = await CostKey.runEval({
-  dataset: ${JSON.stringify(datasetName)},
-  configuration: { model: "claude-haiku-4-5" },
-  task: (item) => anthropic.messages.create({ ...item.input, model: "claude-haiku-4-5" }),
-});
-console.log(\`\${summary.passed} of \${summary.scored} passed\`);
-await CostKey.shutdown();`;
-}
-
-export function RunEvalPanel({ datasetName, onClose }: { datasetName: string; onClose: () => void }) {
-  const [copied, setCopied] = useState(false);
-  const snippet = evalSnippet(datasetName);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 2000);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-  return <Panel
-    className="ck-eval-panel"
-    title="Run an eval"
-    subtitle="It runs in your environment with your own model keys. CostKey never calls a model for you."
-    actions={<button className="ck-button ck-button-quiet ck-icon-button" type="button" aria-label="Close" onClick={onClose}><X size={16} /></button>}
-  >
-    <div className="ck-eval-layout">
-      <ol className="ck-eval-steps">
-        <li><b>Get a token</b><span>Create a personal access token in Settings, under MCP &amp; coding agents, and set it as <code>COSTKEY_API_TOKEN</code>. It can only read.</span></li>
-        <li><b>Change one thing</b><span>Swap the model or prompt inside <code>task</code>, and say what you changed in <code>configuration</code> so runs are easy to tell apart.</span></li>
-        <li><b>Run it</b><span>Each call is replayed with its prompt and screenshot. Good calls pass when the new answer takes the same action; Bad calls pass when it doesn't repeat it.</span></li>
-      </ol>
-      <div className="ck-eval-snippet">
-        <div className="ck-eval-snippet-head"><span>eval.ts</span><button className="ck-eval-copy" type="button" onClick={() => { void navigator.clipboard?.writeText(snippet).then(() => setCopied(true)); }}>{copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}{copied ? "Copied" : "Copy"}</button></div>
-        <pre><code>{snippet}</code></pre>
-      </div>
-    </div>
-  </Panel>;
-}
-
 export function EvalRunsPanel({ datasetId, runs, error, currency, fx, onRunEval }: { datasetId: string; runs: EvalRun[] | null; error: string | null; currency: string; fx?: ReportingFx | null; onRunEval: () => void }) {
   const navigate = useNavigate();
   const money = (value: number | null) => (value == null ? "—" : formatReportedAmount(value, currency, fx));
-  return <Panel title="Eval runs" subtitle={runs && runs.length > 0 ? "Each run replayed this dataset with one change. Select one to compare case by case." : undefined}>
+  return <Panel title="Eval runs" subtitle={runs && runs.length > 0 ? "Select one to see every case and its answer." : undefined}>
     {runs === null ? <LoadingRows count={2} columns={5} />
       : error ? <EmptyPanel title="Eval runs couldn't be loaded" body={error} />
-        : runs.length === 0 ? <EmptyPanel icon={<FlaskConical size={20} />} title="No eval runs yet" body="Run this dataset against another model or prompt to see how it does." action={<button className="ck-button ck-button-secondary" type="button" onClick={onRunEval}>Run eval</button>} />
+        : runs.length === 0 ? <EmptyPanel icon={<FlaskConical size={20} />} title="No eval runs yet" body="Run these cases through your agent to see how it does." action={<button className="ck-button ck-button-secondary" type="button" onClick={onRunEval}>Run eval</button>} />
           : <div className="ck-table-wrap"><table className="ck-table ck-ds-table">
             <thead><tr><th>Run</th><th>Pass rate</th><th className="numeric">Cost</th><th className="numeric">Original calls</th><th className="numeric">Started</th></tr></thead>
             <tbody>{runs.map((run) => {
@@ -119,12 +74,41 @@ export function EvalRunsPanel({ datasetId, runs, error, currency, fx, onRunEval 
   </Panel>;
 }
 
+function averageTime(cases: EvalCase[]): string {
+  const times = cases.map((item) => item.durationMs).filter((time): time is number => time != null);
+  return times.length > 0 ? `${(times.reduce((total, time) => total + time, 0) / times.length / 1000).toFixed(1)} s` : "—";
+}
+
 function ActionLine({ who, body }: { who: string; body: unknown }) {
   const action = actionFrom(body);
   return <div className="ck-eval-action">
     <span className="ck-eval-who">{who}</span>
     {action ? <span>{actionTitle(action.label)}{action.x != null && action.y != null ? <span className="ck-ds-muted"> at {Math.round(action.x)}, {Math.round(action.y)}</span> : null}{action.text ? <span className="ck-ds-muted"> “{action.text}”</span> : null}</span> : <span className="ck-ds-muted">No screen action</span>}
   </div>;
+}
+
+/** An eval case as question, expected answer and what it answered. */
+function AnswerRow({ item, money }: { item: EvalCase; money: (value: number | null | undefined) => string }) {
+  const answer = answerText(item.answer ? item.answer.value : item.candidateOutput);
+  const expected = fieldText(item.expected);
+  return <li className={`ck-case is-result is-${item.pass === true ? "good" : item.pass === false ? "critical" : "neutral"}`}>
+    <div className="ck-case-verdict">
+      {item.pass === null ? <StatusPill>Unscored</StatusPill> : item.pass ? <StatusPill tone="good">Pass</StatusPill> : <StatusPill tone="critical">Fail</StatusPill>}
+      {item.reason && <p className="ck-ds-note">{item.reason}</p>}
+    </div>
+    <div className="ck-case-col"><span className="ck-case-head">Input</span><p className="ck-case-text">{item.inputText ?? <span className="ck-ds-muted">Not kept</span>}</p></div>
+    <div className="ck-case-col"><span className="ck-case-head">Expected</span><p className="ck-case-text">{expected || <span className="ck-ds-muted">None</span>}</p></div>
+    <div className="ck-case-col"><span className="ck-case-head">Answered</span>
+      {item.error && <p className="ck-case-text ck-ds-error">{item.error}</p>}
+      {(answer || !item.error) && <p className="ck-case-text">{answer || <span className="ck-ds-muted">Nothing</span>}</p>}
+    </div>
+    <div className="ck-case-foot ck-ds-muted">
+      <LabelPill label={item.label} />
+      {item.cost != null && <span>{money(item.cost)}</span>}
+      {item.durationMs != null && <span>{(item.durationMs / 1000).toFixed(1)} s</span>}
+      {item.traceId && <Link className="ck-inline-link" to={`/traces/${encodeURIComponent(item.traceId)}`}>Open run</Link>}
+    </div>
+  </li>;
 }
 
 type CaseFilter = "all" | "failed" | "passed" | "unscored";
@@ -134,10 +118,27 @@ export function EvalRunDetail({ projectId, datasetId, executionId, currency, fx 
   const [filter, setFilter] = useState<CaseFilter>("all");
   useEffect(() => {
     let cancelled = false;
-    getEvalRun(projectId, datasetId, executionId)
-      .then((data) => { if (!cancelled) setState({ data, error: null }); })
-      .catch((reason: unknown) => { if (!cancelled) setState({ data: null, error: reason instanceof Error ? reason.message : "The eval run couldn't be loaded" }); });
-    return () => { cancelled = true; };
+    let timer: number | undefined;
+    let tries = 0;
+    const load = (): void => {
+      tries++;
+      getEvalRun(projectId, datasetId, executionId)
+        .then((data) => {
+          if (cancelled) return;
+          setState({ data, error: null });
+          // Calls and their cost arrive shortly after the answers; stop following a run that never ends.
+          if (data.run.state === "running" && tries < 200) timer = window.setTimeout(load, 3000);
+          else if (tries === 1) timer = window.setTimeout(load, 5000);
+        })
+        .catch((reason: unknown) => {
+          if (cancelled) return;
+          // A run that has just finished may not have been processed yet.
+          if ((reason as { status?: number }).status === 404 && tries < 5) { timer = window.setTimeout(load, 1500); return; }
+          setState({ data: null, error: reason instanceof Error ? reason.message : "The eval run couldn't be loaded" });
+        });
+    };
+    load();
+    return () => { cancelled = true; window.clearTimeout(timer); };
   }, [projectId, datasetId, executionId]);
   const money = (value: number | null | undefined) => (value == null ? "—" : formatReportedAmount(value, currency, fx));
   const cases = useMemo<EvalCase[]>(() => state.data?.cases ?? [], [state.data]);
@@ -151,6 +152,10 @@ export function EvalRunDetail({ projectId, datasetId, executionId, currency, fx 
   const share = passShare(passed, failed);
   const shown = cases.filter((item) => filter === "all" || (filter === "passed" ? item.pass === true : filter === "failed" ? item.pass === false : item.pass === null));
   const run = state.data?.run;
+  const asText = (item: EvalCase) => !item.frameSha256 && (item.answer !== null || Boolean(item.inputText));
+  const textCases = shown.filter(asText);
+  const screenCases = shown.filter((item) => !asText(item));
+  const compared = original > 0;
 
   return <div className="ck-main-inner ck-ds-page">
     <Link className="ck-back-link" to={`/datasets/${datasetId}`}><ArrowLeft size={13} /> Dataset</Link>
@@ -159,13 +164,13 @@ export function EvalRunDetail({ projectId, datasetId, executionId, currency, fx 
     {state.error ? <Panel><EmptyPanel title="This eval run couldn't be loaded" body={state.error} /></Panel> : <>
       <div className="ck-metric-grid ck-metric-grid-4">
         <MetricCard icon="quality" label="Pass rate" value={percent(share)} tone={shareTone(share)} loading={!state.data} detail={state.data ? `${passed} of ${passed + failed} passed${unscored ? ` · ${unscored} unscored` : ""}` : undefined} />
-        <MetricCard icon="cost" label="Candidate cost" value={money(cost)} loading={!state.data} detail={state.data ? `${money(original)} for the original calls` : undefined} />
-        <MetricCard icon="activity" label="Cost change" value={change?.text ?? "—"} tone={change?.tone === "good" ? "good" : change?.tone === "warn" ? "warn" : "neutral"} loading={!state.data} detail={change ? "Against the calls in the dataset" : undefined} />
+        <MetricCard icon="cost" label={compared ? "Candidate cost" : "Cost"} value={money(cost)} loading={!state.data} detail={!state.data ? undefined : compared ? `${money(original)} for the original calls` : cases.length > 0 ? `${money(cost / cases.length)} a case` : undefined} />
+        {state.data && !compared ? <MetricCard icon="activity" label="Average time" value={averageTime(cases)} detail="For your agent or workflow to answer" /> : <MetricCard icon="activity" label="Cost change" value={change?.text ?? "—"} tone={change?.tone === "good" ? "good" : change?.tone === "warn" ? "warn" : "neutral"} loading={!state.data} detail={change ? "Against the calls in the dataset" : undefined} />}
         <MetricCard icon="flask" label="Cases" value={state.data ? cases.length.toLocaleString() : ""} loading={!state.data} detail={state.data ? `${sum(cases.map((item) => item.calls)).toLocaleString()} model calls` : undefined} />
       </div>
       <Panel
         title="Cases"
-        subtitle="Where the original call clicked, and where the candidate did."
+        subtitle={screenCases.length > 0 ? "Where the original call clicked, and where the candidate did." : "What each case expected, and what your code answered."}
         actions={cases.length > 0 && <div className="ck-ds-filter" role="group" aria-label="Show">
           {(["all", "failed", "passed", "unscored"] as const).filter((key) => key === "all" || (key === "failed" ? failed : key === "passed" ? passed : unscored) > 0).map((key) => <button key={key} type="button" aria-pressed={filter === key} className={filter === key ? "is-on" : ""} onClick={() => setFilter(key)}>
             {key === "all" ? "All" : key[0]!.toUpperCase() + key.slice(1)} <span>{key === "all" ? cases.length : key === "failed" ? failed : key === "passed" ? passed : unscored}</span>
@@ -175,8 +180,9 @@ export function EvalRunDetail({ projectId, datasetId, executionId, currency, fx 
         {!state.data ? <LoadingRows count={3} columns={4} />
           : cases.length === 0 ? <EmptyPanel title="No cases yet" body="Cases appear here as the run sends its calls." />
             : <>
-              <div className="ck-eval-legend" aria-hidden="true"><span><i className="is-original" /> Original</span><span><i className="is-candidate" /> Candidate</span></div>
-              <div className="ck-ds-grid">{shown.map((item) => {
+              {textCases.length > 0 && <ul className="ck-case-list">{textCases.map((item) => <AnswerRow key={item.itemId} item={item} money={money} />)}</ul>}
+              {screenCases.length > 0 && <><div className="ck-eval-legend" aria-hidden="true"><span><i className="is-original" /> Original</span><span><i className="is-candidate" /> Candidate</span></div>
+              <div className="ck-ds-grid">{screenCases.map((item) => {
                 const originalAction = actionFrom(item.originalOutput);
                 const candidateAction = actionFrom(item.candidateOutput);
                 const markers: Array<{ x: number; y: number; kind: "original" | "candidate" }> = [];
@@ -195,13 +201,13 @@ export function EvalRunDetail({ projectId, datasetId, executionId, currency, fx 
                     <div className="ck-ds-card-meta">
                       <span>{money(item.cost)} <span className="ck-ds-muted">· was {money(item.originalCost)}</span></span>
                       <span className="ck-ds-links">
-                        {item.sourceTraceId && <Link className="ck-inline-link" to={`/traces/${encodeURIComponent(item.sourceTraceId)}?call=${encodeURIComponent(item.sourceEventId)}`}>Original</Link>}
-                        <Link className="ck-inline-link" to={`/traces/${encodeURIComponent(item.traceId)}`}>Candidate</Link>
+                        {item.sourceTraceId && item.sourceEventId && <Link className="ck-inline-link" to={`/traces/${encodeURIComponent(item.sourceTraceId)}?call=${encodeURIComponent(item.sourceEventId)}`}>Original</Link>}
+                        {item.traceId && <Link className="ck-inline-link" to={`/traces/${encodeURIComponent(item.traceId)}`}>Candidate</Link>}
                       </span>
                     </div>
                   </div>
                 </article>;
-              })}</div>
+              })}</div></>}
             </>}
       </Panel>
     </>}

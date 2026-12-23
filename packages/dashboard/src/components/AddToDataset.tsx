@@ -9,6 +9,7 @@ import {
   type Dataset,
   type DatasetMembership,
 } from "../datasetsApi";
+import { fieldValue } from "./caseImport";
 import { labelTone } from "./datasetView";
 import "./AddToDataset.css";
 
@@ -28,6 +29,7 @@ export function AddToDataset({ projectId, eventId, compact = false }: { projectI
   const [newName, setNewName] = useState("");
   const [label, setLabel] = useState("");
   const [note, setNote] = useState("");
+  const [expected, setExpected] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
@@ -54,6 +56,7 @@ export function AddToDataset({ projectId, eventId, compact = false }: { projectI
     const current = memberships?.[0];
     setLabel(current?.label ?? "");
     setNote(current?.note ?? "");
+    setExpected("");
     try {
       const result = await listDatasets(projectId);
       setDatasets(result.datasets);
@@ -75,7 +78,7 @@ export function AddToDataset({ projectId, eventId, compact = false }: { projectI
         if (!newName.trim()) { setError("Name the new dataset"); setSaving(false); return; }
         target = (await createDataset(projectId, { name: newName.trim() })).dataset.id;
       }
-      await addDatasetItem(projectId, target, { eventId, label: label.trim(), note: note.trim() || undefined });
+      await addDatasetItem(projectId, target, { eventId, label: label.trim(), note: note.trim() || undefined, expected: expected.trim() ? fieldValue(expected) : undefined });
       setMemberships((await datasetMemberships(projectId, eventId)).items);
       setOpen(false);
       setNewName("");
@@ -107,8 +110,10 @@ export function AddToDataset({ projectId, eventId, compact = false }: { projectI
         {QUICK_LABELS.map((quick) => <button key={quick} type="button" className={`ck-add-dataset-pill is-${labelTone(quick)}${label === quick ? " is-on" : ""}`} aria-pressed={label === quick} onClick={() => setLabel(quick)}>{quick}</button>)}
         <input aria-label="Custom label" placeholder="or type one, e.g. wrong click" value={QUICK_LABELS.includes(label) ? "" : label} maxLength={60} onChange={(event) => setLabel(event.target.value)} />
       </div>
+      <label htmlFor={`${formId}-expected`}>Expected answer</label>
+      <textarea id={`${formId}-expected`} rows={2} placeholder={memberships && memberships.length > 0 ? "Leave empty to keep the current one" : "What it should have answered. Optional."} value={expected} onChange={(event) => setExpected(event.target.value)} />
       <label htmlFor={`${formId}-note`}>Note</label>
-      <textarea id={`${formId}-note`} rows={2} maxLength={2000} placeholder="What should have happened?" value={note} onChange={(event) => setNote(event.target.value)} />
+      <textarea id={`${formId}-note`} rows={2} maxLength={2000} placeholder="Why it's here" value={note} onChange={(event) => setNote(event.target.value)} />
       {error && <div className="ck-add-dataset-error" role="alert">{error}</div>}
       <div className="ck-add-dataset-actions">
         <button className="ck-button ck-button-quiet" type="button" onClick={() => setOpen(false)}>Cancel</button>

@@ -35,6 +35,7 @@ import { createRetentionRouter, runRetention } from "./retention.js";
 import { createFrameIngestRouter, createFramesRouter } from "./frames.js";
 import { createReplayIngestRouter, createReplayRouter } from "./replay.js";
 import { createDatasetsRouter } from "./datasets.js";
+import { createEvalRunnerRouter } from "./eval-runner.js";
 import { createDashboardsRouter } from "./dashboards.js";
 import { createSavedViewsRouter } from "./saved-views.js";
 import { createNotificationsRouter, runWeeklyDigests } from "./notifications.js";
@@ -280,6 +281,7 @@ export function createApp(options: AppOptions = {}): Express & AppRuntime {
   app.use(createFramesRouter(pool));
   app.use(createReplayRouter(pool));
   app.use(createDatasetsRouter(pool));
+  app.use(createEvalRunnerRouter(pool));
   app.use(createDashboardsRouter(pool));
   app.use(createReleasesRouter(pool));
   app.use(createRetentionRouter(pool));

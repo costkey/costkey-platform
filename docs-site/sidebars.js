@@ -10,6 +10,7 @@ const sidebars = {
     'providers',
     'dashboard',
     'quality-checks',
+    'evals',
     'mcp',
 
     'sourcemaps',
